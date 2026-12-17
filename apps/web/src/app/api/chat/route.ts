@@ -10,6 +10,7 @@
  */
 import OpenAI from 'openai';
 import { placeMembers, placeNamedIn, visiblePlaces } from '@/lib/places';
+import { markdownImageFilter } from '@/lib/chat-text';
 import { getLabels, normalizeBusinessType, memberTypeLabel } from '@balkina/shared';
 import { createAdminClient } from '@/lib/supabase/server';
 import { executeTool } from './tool-handlers';
@@ -982,19 +983,18 @@ export async function POST(request: Request) {
             { id: string; name: string; arguments: string }
           > = new Map();
 
+          const images = markdownImageFilter();
+          const sendText = (piece: string) => {
+            if (!piece) return;
+            textContent += piece;
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'text', content: piece })}\n\n`));
+          };
           for await (const chunk of streamResponse) {
             const delta = chunk.choices[0]?.delta;
             if (!delta) continue;
 
-            // Stream text content
-            if (delta.content) {
-              textContent += delta.content;
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ type: 'text', content: delta.content })}\n\n`,
-                ),
-              );
-            }
+            // Stream text content (Markdown images are dropped: the app would show them as raw text)
+            if (delta.content) sendText(images.push(delta.content));
 
             // Accumulate tool call chunks
             if (delta.tool_calls) {
@@ -1012,6 +1012,8 @@ export async function POST(request: Request) {
               }
             }
           }
+
+          sendText(images.flush());
 
           // If no tool calls, we're done
           if (toolCalls.size === 0) {
@@ -1055,7 +1057,8 @@ export async function POST(request: Request) {
             // The model sometimes invents an id from the business name ("dan-the-barber"); only a real
             // UUID may replace the business this chat is already about.
             const givenTenantId = typeof parsedInput.tenant_id === 'string' && UUID_RE.test(parsedInput.tenant_id) ? parsedInput.tenant_id : '';
-            const effectiveTenantId = givenTenantId || resolvedTenantId;
+            // A chat opened on one business stays on it, whatever id the model sends.
+            const effectiveTenantId = tenantId ? resolvedTenantId : givenTenantId || resolvedTenantId;
 
             let result: { success: boolean; data?: unknown; error?: string };
             const tTool = Date.now();
@@ -1176,13 +1179,17 @@ export async function POST(request: Request) {
             messages: currentMessages,
             stream: true,
           });
+          const images = markdownImageFilter();
+          const sendFinal = (piece: string) => {
+            if (!piece) return;
+            finalText += piece;
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'text', content: piece })}\n\n`));
+          };
           for await (const chunk of finalResp) {
             const c = chunk.choices[0]?.delta?.content;
-            if (c) {
-              finalText += c;
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'text', content: c })}\n\n`));
-            }
+            if (c) sendFinal(images.push(c));
           }
+          sendFinal(images.flush());
         } catch (finalErr) {
           console.error('[chat] final completion failed:', finalErr);
         }
