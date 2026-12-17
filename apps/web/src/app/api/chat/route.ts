@@ -328,7 +328,7 @@ ${vocabBlock}
 ## Response Format
 Use [[CARD:...]] for structured UI. Use [[button:...]] ONLY for: dates, yes/no, Show More.
 NEVER wrap [[CARD:...]] or [[button:...]] in markdown code fences (\`\`\`). Output them as raw text directly in the message.
-NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has: services are not packages, so call get_packages with that business's tenant_id (call find_businesses first if you do not have its id yet), then answer with one short line per package it returned (name in bold, price, what it includes). If it returns none, say the business has no packages right now.
+NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has: services are not packages, so call get_packages with that business's tenant_id (call find_businesses first if you do not have its id yet), then answer with one short line per package it returned (name in bold, price, what it includes). You may say a business has no packages ONLY after get_packages returned an empty list in this turn; never answer this question from the list of services. A tenant_id is always a UUID taken from a tool result, never a name.
 Put intro text BEFORE [[CARD:...]], never after. Use REAL data from tool results only — never invent IDs, prices, or names. Populate image_url from DB if available.
 
 Card types and fields:
@@ -423,7 +423,7 @@ function buildDiscoverySystemPrompt(
 ## Response Format
 Use [[CARD:...]] for structured UI. Use [[button:...]] ONLY for: dates, yes/no, Show More.
 NEVER wrap [[CARD:...]] or [[button:...]] in markdown code fences (\`\`\`). Output them as raw text directly in the message.
-NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has: services are not packages, so call get_packages with that business's tenant_id (call find_businesses first if you do not have its id yet), then answer with one short line per package it returned (name in bold, price, what it includes). If it returns none, say the business has no packages right now.
+NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has: services are not packages, so call get_packages with that business's tenant_id (call find_businesses first if you do not have its id yet), then answer with one short line per package it returned (name in bold, price, what it includes). You may say a business has no packages ONLY after get_packages returned an empty list in this turn; never answer this question from the list of services. A tenant_id is always a UUID taken from a tool result, never a name.
 Put intro text BEFORE [[CARD:...]], never after. Use REAL data from tool results only — never invent IDs, prices, or names. Populate image_url from DB if available.
 
 Card types and fields:
@@ -536,6 +536,8 @@ interface ChatRequestBody {
  * "in your area" line with a city search. This rule comes before the list of names on purpose:
  * with the names first, the model answered "not found" from the names without searching.
  */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const scopedNoResults = (name: string, prep: 'at' | 'in'): string =>
   ` Whenever the customer asks for a service, a kind of business or a business by name, call find_businesses first, in the same turn, and never ask for their location: the search is already limited to ${name}. The search matches words, so put the customer's word and two to four other words for the same thing in query, as one string, never a broader category (lawyer: "lawyer law legal attorney"; nails: "nails manicure pedicure"; mechanic: "mechanic auto car repair"). When it returns businesses, they matched at least one of those words, best match first: present the ones that offer what was asked. When it returns no_match: true, nothing matched by name, category or service: read its "directory" (every business here with what it offers). If a business there plausibly offers what was asked, even under another word ("lawyer" and a law firm, "nails" and a manicure), call find_businesses once more with query set to that business's exact name and present it; do not search more than twice for one request. If none does, this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. You may say that something was not found ONLY after a find_businesses call in this turn returned no_match: true. To show everything, call find_businesses with an empty query. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
 
@@ -1050,7 +1052,10 @@ export async function POST(request: Request) {
             }
 
             // In discovery mode, the AI passes tenant_id from find_businesses results
-            const effectiveTenantId = (parsedInput.tenant_id as string) || resolvedTenantId;
+            // The model sometimes invents an id from the business name ("dan-the-barber"); only a real
+            // UUID may replace the business this chat is already about.
+            const givenTenantId = typeof parsedInput.tenant_id === 'string' && UUID_RE.test(parsedInput.tenant_id) ? parsedInput.tenant_id : '';
+            const effectiveTenantId = givenTenantId || resolvedTenantId;
 
             let result: { success: boolean; data?: unknown; error?: string };
             const tTool = Date.now();
