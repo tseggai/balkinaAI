@@ -526,6 +526,14 @@ interface ChatRequestBody {
   userLongitude?: number;
 }
 
+/**
+ * Inside a property portal or a place, the search is already limited to its businesses. When none of
+ * them offers what was asked, the answer names the property or place and its buttons stay inside it,
+ * instead of the general "in your area" line with a city search.
+ */
+const scopedNoResults = (name: string, prep: 'at' | 'in'): string =>
+  ` If no business here offers what the customer asked for, this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
+
 export async function POST(request: Request) {
   try {
   const body = (await request.json()) as ChatRequestBody;
@@ -601,7 +609,7 @@ export async function POST(request: Request) {
       propertyTenantIds = rows.map((r) => r.tenant_id);
       const names = rows.map((r) => r.tenants?.name).filter(Boolean) as string[];
       tenantName = prop.name;
-      propertyContext = `\n\n## Property Context\nYou are the booking concierge for ${prop.name}. ONLY recommend and book businesses that belong to ${prop.name}. When the customer searches, use find_businesses (it is already restricted to this property's businesses). Do not mention or suggest any business outside ${prop.name}.${names.length ? ` The businesses available here are: ${names.join(', ')}.` : ''}`;
+      propertyContext = `\n\n## Property Context\nYou are the booking concierge for ${prop.name}. ONLY recommend and book businesses that belong to ${prop.name}. When the customer searches, use find_businesses (it is already restricted to this property's businesses). Do not mention or suggest any business outside ${prop.name}.${names.length ? ` The businesses available here are: ${names.join(', ')}.` : ''}${scopedNoResults(prop.name, 'at')}`;
 
       // Resident awareness: if this customer is a verified member of the
       // property, tell the concierge so it can greet/treat them accordingly.
@@ -631,7 +639,7 @@ export async function POST(request: Request) {
       const members = await placeMembers(supabase, place);
       if (members.length > 0) {
         propertyTenantIds = members.map((m) => m.id);
-        propertyContext = `\n\n## Place Context\nThe customer is looking in ${place.name}. find_businesses is already restricted to the businesses located there, so only recommend and book those. They are independent businesses: never present ${place.name} as a partner, an owner or the provider of a service. The businesses here are: ${members.slice(0, 40).map((m) => m.name).join(', ')}. If none of them offers what the customer asked for, this replaces the general no-results rule: say "I didn't find any [service] in ${place.name}." and offer exactly [[button:Show everything in ${place.name}]] [[button:Try Different Service]]. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
+        propertyContext = `\n\n## Place Context\nThe customer is looking in ${place.name}. find_businesses is already restricted to the businesses located there, so only recommend and book those. They are independent businesses: never present ${place.name} as a partner, an owner or the provider of a service. The businesses here are: ${members.slice(0, 40).map((m) => m.name).join(', ')}.${scopedNoResults(place.name, 'in')}`;
       }
     }
   }
