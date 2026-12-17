@@ -235,6 +235,7 @@ export async function handleFindBusinesses(
   _tenantId: string,
   input: Record<string, unknown>,
   propertyTenantIds?: string[] | null,
+  scopeName?: string | null,
 ): Promise<ToolResult> {
   console.log('[find_businesses] called with params:', JSON.stringify(input));
 
@@ -243,7 +244,7 @@ export async function handleFindBusinesses(
     // We scope the query itself (not a post-filter) so pagination/limits apply
     // within the property's set instead of the global tenant pool.
     if (propertyTenantIds && propertyTenantIds.length) {
-      return await attachSeatings(supabase, await handlePropertyFindBusinesses(supabase, propertyTenantIds, input));
+      return await attachSeatings(supabase, await handlePropertyFindBusinesses(supabase, propertyTenantIds, input, scopeName));
     }
     return await attachSeatings(supabase, await handleFindBusinessesInner(supabase, input));
   } catch (err) {
@@ -254,9 +255,6 @@ export async function handleFindBusinesses(
 
 interface PortalService { id: string; name: string; price: number; duration_minutes: number; deposit_enabled: boolean; deposit_amount: number | null; deposit_type: string | null; image_url: string | null; service_type?: string | null; pricing_type?: string | null; capacity?: number | null }
 interface PortalLocation { id: string; name: string; address: string; latitude: number | null; longitude: number | null }
-
-/** Words that say nothing about which business is wanted. */
-const SCOPED_STOP_WORDS = new Set(['a', 'an', 'the', 'for', 'and', 'or', 'near', 'me', 'my', 'in', 'at', 'to', 'of', 'with', 'service', 'appointment', 'booking', 'book']);
 
 /** Lower case, no diacritics, split into words with a plain plural removed ("Mechanics" → "mechanic"). */
 function scopedWords(text: string): string[] {
@@ -273,17 +271,28 @@ function scopedWordMatch(a: string, b: string): boolean {
   return (a.length >= 4 && b.startsWith(a)) || (b.length >= 4 && a.startsWith(b));
 }
 
+/** Words that say nothing about which business is wanted ("show me everything available here"). */
+const SCOPED_STOP_WORDS = new Set(scopedWords(
+  'a an the for and or near nearby me my in at to of with on is are there here any some all every everything anything something '
+  + 'what which where who i you we it this that can do does have has need want find looking look get see show list give tell please would like '
+  + 'service services appointment appointments booking bookings book business businesses place places option options available good best',
+));
+
 /**
  * Discovery scoped to a white-label property or to a place. Returns only that
  * scope's active businesses, narrowed by a search term or category, with their
- * public services and locations attached. When the term matches nothing by name,
- * category or service, the full set comes back with `no_match: true`, so the
- * model can still judge by meaning and otherwise say plainly that nothing fits.
+ * public services and locations attached. Words of the scope's own name are
+ * ignored ("everything at Portonovi" is not a search for "Portonovi"). When the
+ * term matches nothing by name, category or service, no business is returned
+ * (the app draws a card for every returned business) and `no_match: true` comes
+ * with a compact `directory` of everything in the scope, so the model can still
+ * judge by meaning ("lawyer" → a law firm) and search again by that name.
  */
 async function handlePropertyFindBusinesses(
   supabase: AdminClient,
   ids: string[],
   input: Record<string, unknown>,
+  scopeName?: string | null,
 ): Promise<ToolResult> {
   const offset = (input.offset as number) || 0;
   const limit = (input.limit as number) || 12;
@@ -336,7 +345,8 @@ async function handlePropertyFindBusinesses(
   });
 
   let noMatch = false;
-  const wanted = scopedWords(term).filter((w) => w.length >= 2 && !SCOPED_STOP_WORDS.has(w));
+  const ownName = new Set(scopedWords(scopeName ?? ''));
+  const wanted = scopedWords(term).filter((w) => w.length >= 2 && !SCOPED_STOP_WORDS.has(w) && !ownName.has(w));
   if (wanted.length) {
     const scored = businesses
       .map((b) => {
@@ -346,19 +356,25 @@ async function handlePropertyFindBusinesses(
       .filter((x) => x.hits > 0)
       .sort((x, y) => y.hits - x.hits);
     if (scored.length) businesses = scored.map((x) => x.b);
-    else noMatch = true; // the full set still goes back, flagged
+    else noMatch = true;
+  }
+
+  if (noMatch) {
+    const directory = businesses.slice(0, 80).map((b) => ({ name: b.name, category: b.category, services: b.all_services.slice(0, 6).map((x) => x.name) }));
+    console.log(`[find_businesses] scoped: nothing matched "${term}", directory of ${directory.length}`);
+    return {
+      success: true,
+      data: {
+        businesses: [], total_count: 0, offset: 0, limit, has_more: false, no_match: true, directory,
+        note: `Nothing here matched "${term}" by name, category or service. "directory" lists every business here with what it offers. If one of them plausibly offers what was asked, call find_businesses again with query set to that business's exact name and present it. If none does, tell the customer it was not found.`,
+      },
+    };
   }
 
   const totalCount = businesses.length;
   const paged = businesses.slice(offset, offset + limit);
-  console.log(`[find_businesses] property-scoped: ${paged.length}/${totalCount} businesses`);
-  return {
-    success: true,
-    data: {
-      businesses: paged, total_count: totalCount, offset, limit, has_more: offset + limit < totalCount,
-      ...(noMatch ? { no_match: true, note: `Nothing here matched "${term}" by name, category or service. This is everything available here: recommend one only if it plausibly offers what was asked.` } : {}),
-    },
-  };
+  console.log(`[find_businesses] scoped: ${paged.length}/${totalCount} businesses`);
+  return { success: true, data: { businesses: paged, total_count: totalCount, offset, limit, has_more: offset + limit < totalCount } };
 }
 
 async function handleFindBusinessesInner(
@@ -2872,13 +2888,13 @@ export async function executeTool(
   toolInput: Record<string, unknown>,
   supabase: AdminClient,
   tenantId: string,
-  sessionInfo: { customerId: string | null; customerName: string | null; customerPhone: string | null; customerEmail?: string | null; chatSessionId: string; userId: string | null; propertyTenantIds?: string[] | null },
+  sessionInfo: { customerId: string | null; customerName: string | null; customerPhone: string | null; customerEmail?: string | null; chatSessionId: string; userId: string | null; propertyTenantIds?: string[] | null; scopeName?: string | null },
   userLocation?: { latitude: number; longitude: number } | null,
 ): Promise<ToolResult> {
   try {
     switch (toolName) {
       case 'find_businesses':
-        return await handleFindBusinesses(supabase, tenantId, toolInput, sessionInfo.propertyTenantIds);
+        return await handleFindBusinesses(supabase, tenantId, toolInput, sessionInfo.propertyTenantIds, sessionInfo.scopeName);
       case 'search_services':
       case 'get_services':
         return await handleGetServices(supabase, tenantId, toolInput);
