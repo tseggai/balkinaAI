@@ -535,7 +535,7 @@ interface ChatRequestBody {
  * with the names first, the model answered "not found" from the names without searching.
  */
 const scopedNoResults = (name: string, prep: 'at' | 'in'): string =>
-  ` Whenever the customer asks for a service, a kind of business or a business by name, call find_businesses first, in the same turn, and never ask for their location: the search is already limited to ${name}. When it returns businesses without no_match, they matched the request: present them. When it returns no_match: true, nothing matched by name, category or service: recommend a returned business only if its category or services plausibly cover what was asked; otherwise this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. You may say that something was not found ONLY after a find_businesses call in this turn returned no_match: true. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
+  ` Whenever the customer asks for a service, a kind of business or a business by name, call find_businesses first, in the same turn, and never ask for their location: the search is already limited to ${name}. When it returns businesses, they matched the request: present them. When it returns no_match: true, nothing matched by name, category or service: read its "directory" (every business here with what it offers). If a business there plausibly offers what was asked, even under another word ("lawyer" and a law firm, "nails" and a manicure), call find_businesses again with query set to that business's exact name and present it. If none does, this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. You may say that something was not found ONLY after a find_businesses call in this turn returned no_match: true. To show everything, call find_businesses with an empty query. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
 
 /** The names are given so the model recognises one when the customer says it; they say nothing about what a business offers. */
 const scopedNames = (names: string[]): string =>
@@ -598,6 +598,7 @@ export async function POST(request: Request) {
   // is supplied without a specific tenantId, discovery is restricted to the
   // businesses that belong to that property.
   let propertyTenantIds: string[] = [];
+  let scopeName: string | null = null; // the property or place the search is limited to
   let propertyContext = '';
   if (!tenantId && propertyId) {
     const { data: propRow } = await supabase
@@ -616,6 +617,7 @@ export async function POST(request: Request) {
       propertyTenantIds = rows.map((r) => r.tenant_id);
       const names = rows.map((r) => r.tenants?.name).filter(Boolean) as string[];
       tenantName = prop.name;
+      scopeName = prop.name;
       propertyContext = `\n\n## Property Context\nYou are the booking concierge for ${prop.name}. ONLY recommend and book businesses that belong to ${prop.name}. When the customer searches, use find_businesses (it is already restricted to this property's businesses). Do not mention or suggest any business outside ${prop.name}.${scopedNoResults(prop.name, 'at')}${names.length ? ` ${scopedNames(names)}` : ''}`;
 
       // Resident awareness: if this customer is a verified member of the
@@ -646,6 +648,7 @@ export async function POST(request: Request) {
       const members = await placeMembers(supabase, place);
       if (members.length > 0) {
         propertyTenantIds = members.map((m) => m.id);
+        scopeName = place.name;
         propertyContext = `\n\n## Place Context\nThe customer is looking in ${place.name}. find_businesses is already restricted to the businesses located there, so only recommend and book those. They are independent businesses: never present ${place.name} as a partner, an owner or the provider of a service. ${scopedNoResults(place.name, 'in')} ${scopedNames(members.slice(0, 40).map((m) => m.name))}`;
       }
     }
@@ -1065,6 +1068,7 @@ export async function POST(request: Request) {
                   chatSessionId: chatSession!.id,
                   userId: userId ?? null,
                   propertyTenantIds: propertyTenantIds.length ? propertyTenantIds : null,
+                  scopeName,
                 },
                 userLatitude && userLongitude ? { latitude: userLatitude, longitude: userLongitude } : null,
               );
