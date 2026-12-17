@@ -2347,8 +2347,12 @@ export async function handleGetPackages(
   tenantId: string,
   input: Record<string, unknown>,
 ): Promise<ToolResult> {
-  const customerId = input.customer_id as string | undefined;
-  const serviceId = input.service_id as string | undefined;
+  // The model sometimes sends a name or a placeholder where an id belongs; such a value would
+  // filter every package away, so only a real UUID counts.
+  const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+  const customerId = isUuid(input.customer_id) ? input.customer_id : undefined;
+  const serviceId = isUuid(input.service_id) ? input.service_id : undefined;
+  console.log(`[get_packages] tenant ${tenantId} input ${JSON.stringify(input)}`);
 
   // Fetch available packages for this tenant
   const { data: packagesData, error } = await supabase
