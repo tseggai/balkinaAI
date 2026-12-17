@@ -531,10 +531,15 @@ interface ChatRequestBody {
  * model searches at once without asking where the customer is. find_businesses flags a search
  * that matched nothing (`no_match`); only then, and only if no returned business plausibly fits,
  * the answer names the property or place and its buttons stay inside it, instead of the general
- * "in your area" line with a city search.
+ * "in your area" line with a city search. This rule comes before the list of names on purpose:
+ * with the names first, the model answered "not found" from the names without searching.
  */
 const scopedNoResults = (name: string, prep: 'at' | 'in'): string =>
-  ` Search with find_businesses straight away and never ask for the customer's location here: the search is already limited to ${name}. Never decide from the business names in this prompt alone. When find_businesses returns businesses without no_match, they matched the request: present them. When it returns no_match: true, nothing matched by name, category or service: recommend a returned business only if its category or services plausibly cover what was asked; otherwise this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
+  ` Whenever the customer asks for a service, a kind of business or a business by name, call find_businesses first, in the same turn, and never ask for their location: the search is already limited to ${name}. When it returns businesses without no_match, they matched the request: present them. When it returns no_match: true, nothing matched by name, category or service: recommend a returned business only if its category or services plausibly cover what was asked; otherwise this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. You may say that something was not found ONLY after a find_businesses call in this turn returned no_match: true. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
+
+/** The names are given so the model recognises one when the customer says it; they say nothing about what a business offers. */
+const scopedNames = (names: string[]): string =>
+  `Business names here, for recognising a name only (a name does not tell you what a business offers, so it is never a reason to skip the search): ${names.join(', ')}.`;
 
 export async function POST(request: Request) {
   try {
@@ -611,7 +616,7 @@ export async function POST(request: Request) {
       propertyTenantIds = rows.map((r) => r.tenant_id);
       const names = rows.map((r) => r.tenants?.name).filter(Boolean) as string[];
       tenantName = prop.name;
-      propertyContext = `\n\n## Property Context\nYou are the booking concierge for ${prop.name}. ONLY recommend and book businesses that belong to ${prop.name}. When the customer searches, use find_businesses (it is already restricted to this property's businesses). Do not mention or suggest any business outside ${prop.name}.${names.length ? ` The businesses available here are: ${names.join(', ')}.` : ''}${scopedNoResults(prop.name, 'at')}`;
+      propertyContext = `\n\n## Property Context\nYou are the booking concierge for ${prop.name}. ONLY recommend and book businesses that belong to ${prop.name}. When the customer searches, use find_businesses (it is already restricted to this property's businesses). Do not mention or suggest any business outside ${prop.name}.${scopedNoResults(prop.name, 'at')}${names.length ? ` ${scopedNames(names)}` : ''}`;
 
       // Resident awareness: if this customer is a verified member of the
       // property, tell the concierge so it can greet/treat them accordingly.
@@ -641,7 +646,7 @@ export async function POST(request: Request) {
       const members = await placeMembers(supabase, place);
       if (members.length > 0) {
         propertyTenantIds = members.map((m) => m.id);
-        propertyContext = `\n\n## Place Context\nThe customer is looking in ${place.name}. find_businesses is already restricted to the businesses located there, so only recommend and book those. They are independent businesses: never present ${place.name} as a partner, an owner or the provider of a service. The businesses here are: ${members.slice(0, 40).map((m) => m.name).join(', ')}.${scopedNoResults(place.name, 'in')}`;
+        propertyContext = `\n\n## Place Context\nThe customer is looking in ${place.name}. find_businesses is already restricted to the businesses located there, so only recommend and book those. They are independent businesses: never present ${place.name} as a partner, an owner or the provider of a service. ${scopedNoResults(place.name, 'in')} ${scopedNames(members.slice(0, 40).map((m) => m.name))}`;
       }
     }
   }
