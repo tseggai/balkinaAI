@@ -631,7 +631,7 @@ export async function POST(request: Request) {
       const members = await placeMembers(supabase, place);
       if (members.length > 0) {
         propertyTenantIds = members.map((m) => m.id);
-        propertyContext = `\n\n## Place Context\nThe customer is looking in ${place.name}. find_businesses is already restricted to the businesses located there, so only recommend and book those. They are independent businesses: never present ${place.name} as a partner, an owner or the provider of a service. The businesses here are: ${members.slice(0, 40).map((m) => m.name).join(', ')}.`;
+        propertyContext = `\n\n## Place Context\nThe customer is looking in ${place.name}. find_businesses is already restricted to the businesses located there, so only recommend and book those. They are independent businesses: never present ${place.name} as a partner, an owner or the provider of a service. The businesses here are: ${members.slice(0, 40).map((m) => m.name).join(', ')}. If none of them offers what the customer asked for, this replaces the general no-results rule: say "I didn't find any [service] in ${place.name}." and offer exactly [[button:Show everything in ${place.name}]] [[button:Try Different Service]]. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
       }
     }
   }
