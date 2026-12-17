@@ -328,7 +328,7 @@ ${vocabBlock}
 ## Response Format
 Use [[CARD:...]] for structured UI. Use [[button:...]] ONLY for: dates, yes/no, Show More.
 NEVER wrap [[CARD:...]] or [[button:...]] in markdown code fences (\`\`\`). Output them as raw text directly in the message.
-NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has, answer with one short line per package (name in bold, price, what it includes) and nothing else per package.
+NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has: services are not packages, so call get_packages with that business's tenant_id (call find_businesses first if you do not have its id yet), then answer with one short line per package it returned (name in bold, price, what it includes). If it returns none, say the business has no packages right now.
 Put intro text BEFORE [[CARD:...]], never after. Use REAL data from tool results only — never invent IDs, prices, or names. Populate image_url from DB if available.
 
 Card types and fields:
@@ -423,7 +423,7 @@ function buildDiscoverySystemPrompt(
 ## Response Format
 Use [[CARD:...]] for structured UI. Use [[button:...]] ONLY for: dates, yes/no, Show More.
 NEVER wrap [[CARD:...]] or [[button:...]] in markdown code fences (\`\`\`). Output them as raw text directly in the message.
-NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has, answer with one short line per package (name in bold, price, what it includes) and nothing else per package.
+NEVER write Markdown images or links (![name](url) or [text](url)) and never print an image URL: the app shows them as raw text. Tool results carry image_url for cards only. When the customer asks what packages or promotions a business has: services are not packages, so call get_packages with that business's tenant_id (call find_businesses first if you do not have its id yet), then answer with one short line per package it returned (name in bold, price, what it includes). If it returns none, say the business has no packages right now.
 Put intro text BEFORE [[CARD:...]], never after. Use REAL data from tool results only — never invent IDs, prices, or names. Populate image_url from DB if available.
 
 Card types and fields:
