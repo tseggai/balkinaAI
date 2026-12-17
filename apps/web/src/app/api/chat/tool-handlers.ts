@@ -255,11 +255,30 @@ export async function handleFindBusinesses(
 interface PortalService { id: string; name: string; price: number; duration_minutes: number; deposit_enabled: boolean; deposit_amount: number | null; deposit_type: string | null; image_url: string | null; service_type?: string | null; pricing_type?: string | null; capacity?: number | null }
 interface PortalLocation { id: string; name: string; address: string; latitude: number | null; longitude: number | null }
 
+/** Words that say nothing about which business is wanted. */
+const SCOPED_STOP_WORDS = new Set(['a', 'an', 'the', 'for', 'and', 'or', 'near', 'me', 'my', 'in', 'at', 'to', 'of', 'with', 'service', 'appointment', 'booking', 'book']);
+
+/** Lower case, no diacritics, split into words with a plain plural removed ("Mechanics" → "mechanic"). */
+function scopedWords(text: string): string[] {
+  return text
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .map((w) => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w));
+}
+
+/** Whole words, or a word of four letters or more starting the other: "hair" finds "haircut", "car" does not find "care". */
+function scopedWordMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  return (a.length >= 4 && b.startsWith(a)) || (b.length >= 4 && a.startsWith(b));
+}
+
 /**
- * Property-scoped discovery for the white-label portal. Returns only the
- * property's active businesses, optionally narrowed by a search term or
- * category, with their public services and locations attached. Never returns
- * empty when the property has businesses (falls back to the full set).
+ * Discovery scoped to a white-label property or to a place. Returns only that
+ * scope's active businesses, narrowed by a search term or category, with their
+ * public services and locations attached. When the term matches nothing by name,
+ * category or service, the full set comes back with `no_match: true`, so the
+ * model can still judge by meaning and otherwise say plainly that nothing fits.
  */
 async function handlePropertyFindBusinesses(
   supabase: AdminClient,
@@ -270,7 +289,6 @@ async function handlePropertyFindBusinesses(
   const limit = (input.limit as number) || 12;
   const term = (((input.service_type as string) || (input.query as string) || '')).trim().toLowerCase();
   const categoryId = ((input.category_id as string) || '').trim();
-  const words = term.split(/\s+/).filter((w) => w.length >= 2);
 
   let tq = supabase
     .from('tenants')
@@ -317,17 +335,30 @@ async function handlePropertyFindBusinesses(
     };
   });
 
-  if (term) {
-    const haystack = (b: typeof businesses[number]) =>
-      `${b.name} ${b.category ?? ''} ${b.all_services.map((s) => s.name).join(' ')}`.toLowerCase();
-    const matched = businesses.filter((b) => { const h = haystack(b); return h.includes(term) || words.some((w) => h.includes(w)); });
-    if (matched.length) businesses = matched; // never go empty for a valid property
+  let noMatch = false;
+  const wanted = scopedWords(term).filter((w) => w.length >= 2 && !SCOPED_STOP_WORDS.has(w));
+  if (wanted.length) {
+    const scored = businesses
+      .map((b) => {
+        const have = scopedWords(`${b.name} ${b.category ?? ''} ${b.all_services.map((x) => x.name).join(' ')}`);
+        return { b, hits: wanted.filter((w) => have.some((h) => scopedWordMatch(w, h))).length };
+      })
+      .filter((x) => x.hits > 0)
+      .sort((x, y) => y.hits - x.hits);
+    if (scored.length) businesses = scored.map((x) => x.b);
+    else noMatch = true; // the full set still goes back, flagged
   }
 
   const totalCount = businesses.length;
   const paged = businesses.slice(offset, offset + limit);
   console.log(`[find_businesses] property-scoped: ${paged.length}/${totalCount} businesses`);
-  return { success: true, data: { businesses: paged, total_count: totalCount, offset, limit, has_more: offset + limit < totalCount } };
+  return {
+    success: true,
+    data: {
+      businesses: paged, total_count: totalCount, offset, limit, has_more: offset + limit < totalCount,
+      ...(noMatch ? { no_match: true, note: `Nothing here matched "${term}" by name, category or service. This is everything available here: recommend one only if it plausibly offers what was asked.` } : {}),
+    },
+  };
 }
 
 async function handleFindBusinessesInner(

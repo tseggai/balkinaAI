@@ -527,12 +527,14 @@ interface ChatRequestBody {
 }
 
 /**
- * Inside a property portal or a place, the search is already limited to its businesses. When none of
- * them offers what was asked, the answer names the property or place and its buttons stay inside it,
- * instead of the general "in your area" line with a city search.
+ * Inside a property portal or a place, the search is already limited to its businesses, so the
+ * model searches at once without asking where the customer is. find_businesses flags a search
+ * that matched nothing (`no_match`); only then, and only if no returned business plausibly fits,
+ * the answer names the property or place and its buttons stay inside it, instead of the general
+ * "in your area" line with a city search.
  */
 const scopedNoResults = (name: string, prep: 'at' | 'in'): string =>
-  ` If no business here offers what the customer asked for, this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
+  ` Search with find_businesses straight away and never ask for the customer's location here: the search is already limited to ${name}. Never decide from the business names in this prompt alone. When find_businesses returns businesses without no_match, they matched the request: present them. When it returns no_match: true, nothing matched by name, category or service: recommend a returned business only if its category or services plausibly cover what was asked; otherwise this replaces the general no-results rule: say "I didn't find any [service] ${prep} ${name}." and offer exactly [[button:Show everything ${prep} ${name}]] [[button:Try Different Service]]. Never say "in your area" here and never offer Search by City/Zip or Show All Businesses.`;
 
 export async function POST(request: Request) {
   try {
