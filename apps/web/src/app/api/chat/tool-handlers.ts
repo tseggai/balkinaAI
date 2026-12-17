@@ -296,7 +296,8 @@ async function handlePropertyFindBusinesses(
 ): Promise<ToolResult> {
   const offset = (input.offset as number) || 0;
   const limit = (input.limit as number) || 12;
-  const term = (((input.service_type as string) || (input.query as string) || '')).trim().toLowerCase();
+  // Both fields count: the model is asked to put the customer's word plus close synonyms in the query.
+  const term = [input.service_type, input.query].filter((v): v is string => typeof v === 'string' && v.trim() !== '').join(' ').trim().toLowerCase();
   const categoryId = ((input.category_id as string) || '').trim();
 
   let tq = supabase
