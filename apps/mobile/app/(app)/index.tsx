@@ -3022,7 +3022,8 @@ export default function ChatScreen() {
   // Like the property storefront, it shows until a message is sent; "Back" in the chat returns here.
   if (activePlace && !hasMessages) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor: '#F7F4EF' }]}>
+      // No safe-area wrapper: the place's photo runs under the status bar, and PlaceSection keeps its own controls clear of it.
+      <View style={[styles.container, { backgroundColor: '#F7F4EF' }]}>
         <View style={[styles.flex, { paddingBottom: kbPadding }]}>
           <PlaceSection
             place={activePlace}
@@ -3056,7 +3057,7 @@ export default function ChatScreen() {
             }
           />
         </View>
-      </SafeAreaView>
+      </View>
     );
   }
 
