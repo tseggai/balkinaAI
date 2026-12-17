@@ -200,6 +200,11 @@ export function cleanAIMessage(text: string): string {
   return text
     // Strip markdown code fences that GPT sometimes wraps around [[CARD:...]] blocks
     .replace(/```(?:json|JSON)?\s*\n?([\s\S]*?)\n?\s*```/g, '$1')
+    // The chat draws no Markdown images or links: drop an image, keep a link's words.
+    .replace(/\n[ \t]*!\[[^\]]*\]\(\s*https?:\/\/[^)\s]*\s*\)[ \t]*(?=\n|$)/g, '')
+    .replace(/!\[[^\]]*\]\(\s*https?:\/\/[^)\s]*\s*\)/g, '')
+    .replace(/(^|[^\[!])\[([^\[\]]+)\]\(\s*https?:\/\/[^)\s]*\s*\)/g, '$1$2')
+    .replace(/^[ \t]+$/gm, '')
     .replace(/^\d+\.\s*$/gm, '')
     .replace(/^-\s*$/gm, '')
     .replace(/\n{3,}/g, '\n\n')

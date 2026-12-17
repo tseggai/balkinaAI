@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import PropertyStorefront, { type StorefrontProperty, type StorefrontTenant } from './PropertyStorefront';
 import PropertyBusinessPage, { type BusinessSummary } from './PropertyBusinessPage';
 import PropertyBookingFlow, { type BookingService } from './PropertyBookingFlow';
@@ -8,6 +9,8 @@ import type { NearbyPlace } from './PlaceStrip';
 
 // A place is shown in Balkina's own colours, never in a property owner's branding.
 const BALKINA = '#6B7FC4';
+// Same height as the photo on a business page, so opening a business from a place does not jump.
+const HERO_HEIGHT = 290;
 
 interface Props {
   place: NearbyPlace;
@@ -33,6 +36,7 @@ export default function PlaceSection({ place, apiBase, customer, onBack, inputBa
   const [data, setData] = useState<{ storefront: StorefrontProperty; notice: string } | null>(null);
   const [failed, setFailed] = useState(false);
   const [businessTarget, setBusinessTarget] = useState<{ summary: BusinessSummary; initialServiceId?: string } | null>(null);
+  const insets = useSafeAreaInsets();
   const [bookingTarget, setBookingTarget] = useState<{ tenantId: string; businessName: string; service: BookingService | null; extras?: string[]; packageName?: string; addOnTotal?: number } | null>(null);
 
   useEffect(() => {
@@ -66,7 +70,7 @@ export default function PlaceSection({ place, apiBase, customer, onBack, inputBa
 
   if (!data) {
     return (
-      <View style={styles.center}>
+      <View style={[styles.center, { paddingTop: insets.top }]}>
         {failed ? (
           <>
             <Text style={styles.failed}>{`Could not load ${place.name}. Please try again.`}</Text>
@@ -90,6 +94,7 @@ export default function PlaceSection({ place, apiBase, customer, onBack, inputBa
           customer={customer}
           onBack={onBack}
           footerNote={data.notice}
+          hero={{ height: HERO_HEIGHT, topInset: insets.top }}
           onSelectBusiness={(t) => setBusinessTarget({ summary: summaryOf(t) })}
           onSelectEvent={(ev, tenantName) => {
             const t = data.storefront.tenants.find((x) => x.id === ev.tenant_id);

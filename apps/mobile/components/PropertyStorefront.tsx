@@ -32,7 +32,19 @@ const DISPLAY = Platform.select({ ios: 'Avenir Next', default: undefined });
 const TOP_INSET = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 24) + 4 : 8;
 const BANNER_H = 420;
 const TABS_H = 54;
-const MINI_H = TOP_INSET + 46;
+/** Space between the sticky category bar and a section's title after a tap on the bar. */
+const SECTION_GAP = 24;
+
+/**
+ * A hero drawn under the status bar that stays put while the page slides over it (places).
+ * Without it the hero keeps the portal's look: inside the safe area, scrolling away and fading.
+ */
+export interface StorefrontHero {
+  /** Height from the very top of the screen, status bar included. */
+  height: number;
+  /** The status-bar inset, which the storefront now has to keep clear itself. */
+  topInset: number;
+}
 
 export interface StorefrontTenant {
   id: string;
@@ -100,6 +112,8 @@ interface Props {
   onBack?: () => void;
   /** A line under the last section (places: the businesses are independent of the property owner). */
   footerNote?: string;
+  /** Full-bleed hero that the page slides over. Leave out for the portal's own hero. */
+  hero?: StorefrontHero;
 }
 
 function coverFor(t: StorefrontTenant): string | null {
@@ -126,8 +140,12 @@ function Rating({ avg, count }: { avg: number | null; count: number | null }) {
 
 type SectionTarget = { title: string; mode: 'business' | 'event'; tenants?: StorefrontTenant[]; events?: EventService[] };
 
-export default function PropertyStorefront({ property, apiBase, isLoggedIn, onAccountPress, customer, onSelectBusiness, onSelectEvent, onBack, footerNote }: Props) {
+export default function PropertyStorefront({ property, apiBase, isLoggedIn, onAccountPress, customer, onSelectBusiness, onSelectEvent, onBack, footerNote, hero }: Props) {
   const accent = property.primary_color || '#1a365d';
+  const fixedHero = Boolean(hero);
+  const headerTop = hero ? hero.topInset + 8 : TOP_INSET;
+  const miniH = headerTop + 46;
+  const bannerH = hero?.height ?? BANNER_H;
   const [allServices, setAllServices] = useState<EventService[]>([]);
   const [servicesLoading, setServicesLoading] = useState(true);
   const [sectionList, setSectionList] = useState<SectionTarget | null>(null);
@@ -219,12 +237,16 @@ export default function PropertyStorefront({ property, apiBase, isLoggedIn, onAc
   const scrollToSection = (title: string) => {
     const y = sectionY.current[title];
     if (y == null) return;
-    scrollRef.current?.scrollTo({ y: Math.max(0, y - MINI_H - 6), animated: true });
+    // The header and the category bar both stay on screen, so the section has to stop below them.
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - miniH - TABS_H - SECTION_GAP), animated: true });
   };
 
-  const heroOpacity = scrollY.interpolate({ inputRange: [0, BANNER_H - MINI_H], outputRange: [1, 0], extrapolate: 'clamp' });
-  const miniBg = scrollY.interpolate({ inputRange: [BANNER_H - MINI_H - 50, BANNER_H - MINI_H], outputRange: [0, 1], extrapolate: 'clamp' });
-  const tabsTranslate = scrollY.interpolate({ inputRange: [0, BANNER_H - MINI_H], outputRange: [BANNER_H, MINI_H], extrapolateLeft: 'extend', extrapolateRight: 'clamp' });
+  const heroOpacity = scrollY.interpolate({ inputRange: [0, bannerH - miniH], outputRange: [1, 0], extrapolate: 'clamp' });
+  const miniBg = scrollY.interpolate({ inputRange: [bannerH - miniH - 50, bannerH - miniH], outputRange: [0, 1], extrapolate: 'clamp' });
+  const tabsTranslate = scrollY.interpolate({ inputRange: [0, bannerH - miniH], outputRange: [bannerH, miniH], extrapolateLeft: 'extend', extrapolateRight: 'clamp' });
+  // Fixed hero: pulling the page down stretches the photo to fill the gap instead of showing the background.
+  const heroStretch = scrollY.interpolate({ inputRange: [-bannerH, 0], outputRange: [2, 1], extrapolateRight: 'clamp' });
+  const heroStretchShift = scrollY.interpolate({ inputRange: [-bannerH, 0], outputRange: [bannerH / 2, 0], extrapolateRight: 'clamp' });
 
   const OpenDot = ({ id }: { id: string }) => {
     const state = openByTenant.get(id);
@@ -304,8 +326,29 @@ export default function PropertyStorefront({ property, apiBase, isLoggedIn, onAc
     );
   };
 
+  const heroBanner = (
+    <Animated.View
+      pointerEvents="none"
+      style={[styles.banner, { height: bannerH, backgroundColor: accent }, fixedHero ? [styles.bannerFixed, { opacity: fade }] : { opacity: heroOpacity }]}
+    >
+      {property.cover_image_url ? (
+        <Animated.View style={[StyleSheet.absoluteFill, fixedHero ? { transform: [{ translateY: heroStretchShift }, { scale: heroStretch }] } : null]}>
+          <Image source={{ uri: property.cover_image_url }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+          <View style={styles.bannerScrim} />
+        </Animated.View>
+      ) : null}
+      <View style={styles.bannerContent}>
+        {property.logo_url
+          ? <Image source={{ uri: property.logo_url }} style={styles.bannerLogo} resizeMode="contain" />
+          : <Text style={styles.bannerTitle}>{property.name}</Text>}
+        {property.welcome_message ? <Text style={styles.bannerSubtitle}>{property.welcome_message}</Text> : null}
+      </View>
+    </Animated.View>
+  );
+
   return (
     <View style={styles.scroll}>
+      {fixedHero ? heroBanner : null}
       <Animated.ScrollView
         ref={scrollRef}
         style={{ opacity: fade }}
@@ -314,21 +357,9 @@ export default function PropertyStorefront({ property, apiBase, isLoggedIn, onAc
         scrollEventThrottle={16}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
       >
-        {/* Hero banner */}
-        <Animated.View style={[styles.banner, { backgroundColor: accent, opacity: heroOpacity }]}>
-          {property.cover_image_url ? (
-            <>
-              <Image source={{ uri: property.cover_image_url }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-              <View style={styles.bannerScrim} />
-            </>
-          ) : null}
-          <View style={styles.bannerContent}>
-            {property.logo_url
-              ? <Image source={{ uri: property.logo_url }} style={styles.bannerLogo} resizeMode="contain" />
-              : <Text style={styles.bannerTitle}>{property.name}</Text>}
-            {property.welcome_message ? <Text style={styles.bannerSubtitle}>{property.welcome_message}</Text> : null}
-          </View>
-        </Animated.View>
+        {/* Hero: in the page for the portal; for a fixed hero only its space, the photo sits behind the page */}
+        {fixedHero ? <View style={{ height: bannerH }} /> : heroBanner}
+        {fixedHero ? <View style={[styles.sheet, { top: bannerH }]} /> : null}
 
         <View style={{ height: TABS_H }} />
 
@@ -387,7 +418,7 @@ export default function PropertyStorefront({ property, apiBase, isLoggedIn, onAc
       )}
 
       {/* Compact header + account */}
-      <View style={[styles.miniHeader, { height: MINI_H, paddingTop: TOP_INSET }]} pointerEvents="box-none">
+      <View style={[styles.miniHeader, { height: miniH, paddingTop: headerTop }]} pointerEvents="box-none">
         <Animated.View style={[StyleSheet.absoluteFill, styles.miniBgFill, { opacity: miniBg }]} pointerEvents="none" />
         {onBack ? (
           <TouchableOpacity style={[styles.accountBtn, styles.backBtn]} onPress={onBack} activeOpacity={0.8} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back">
@@ -477,7 +508,8 @@ const styles = StyleSheet.create({
   scroll: { flex: 1, backgroundColor: IVORY },
 
   miniHeader: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 30, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', paddingHorizontal: 18, paddingBottom: 8 },
-  miniBgFill: { backgroundColor: 'rgba(248,246,242,0.97)', borderBottomWidth: 1, borderBottomColor: HAIRLINE },
+  // Solid: at 97% the titles scrolling underneath showed through as ghost text.
+  miniBgFill: { backgroundColor: IVORY, borderBottomWidth: 1, borderBottomColor: HAIRLINE },
   miniBrand: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1 },
   miniLogo: { width: 26, height: 26, borderRadius: 7 },
   miniName: { fontSize: 16, fontWeight: '500', color: INK, fontFamily: DISPLAY, letterSpacing: 0.3 },
@@ -491,7 +523,10 @@ const styles = StyleSheet.create({
   tab: { justifyContent: 'center', paddingVertical: 8 },
   tabText: { fontSize: 12.5, fontWeight: '700', color: '#fff', letterSpacing: 1.3 },
 
-  banner: { height: BANNER_H, justifyContent: 'flex-end', overflow: 'hidden' },
+  banner: { justifyContent: 'flex-end', overflow: 'hidden' },
+  bannerFixed: { position: 'absolute', top: 0, left: 0, right: 0, overflow: 'visible' },
+  // The page under a fixed hero: an opaque sheet from the end of the hero to the end of the content.
+  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: IVORY },
   bannerScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.42)' },
   bannerContent: { paddingHorizontal: 28, paddingTop: 36, paddingBottom: 40, alignItems: 'center' },
   bannerLogo: { width: 300, height: 300, marginBottom: 2 },
