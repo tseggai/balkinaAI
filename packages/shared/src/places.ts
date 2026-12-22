@@ -20,6 +20,8 @@ export interface PlaceStats {
   ratio: number;
   level1: boolean;
   level2: boolean;
+  /** What the place offers: the members' top-level categories, most common first (at most four). */
+  categories?: string[];
 }
 
 export interface PlaceRow {
@@ -147,8 +149,12 @@ export function measurePlace(needs: Needs, members: PlaceBusiness[], bookings?: 
     bookings30 += n;
     if (n > 0) booked += 1;
   }
+  const byCategory = new Map<string, number>();
+  for (const m of members) if (m.category) byCategory.set(m.category, (byCategory.get(m.category) ?? 0) + 1);
+  const categories = Array.from(byCategory.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 4).map(([name]) => name);
   return {
     total, ...count,
+    categories,
     bookings_30d: bookings30,
     businesses_with_booking_30d: booked,
     ratio: Number.isFinite(ratio) ? Math.round(ratio * 100) / 100 : 0,
