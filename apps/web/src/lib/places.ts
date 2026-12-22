@@ -26,6 +26,8 @@ export interface NearbyPlace {
   /** The user is standing inside the boundary. */
   inside: boolean;
   businesses: number;
+  /** What the place offers, most common first: the members' top-level categories. */
+  categories: string[];
 }
 
 /** Place cards for the home screen: within reach of the user, nearest first; all published ones when the position is unknown. */
@@ -37,6 +39,7 @@ export function nearbyPlaces(places: PlaceRow[], at: { lat: number; lng: number 
       distance_km: d === null ? null : Math.round(d * 10) / 10,
       inside: d !== null && d <= p.radius_km,
       businesses: Number(p.stats?.total ?? 0),
+      categories: Array.isArray(p.stats?.categories) ? p.stats.categories : [],
       published_at: p.published_at,
     };
   });

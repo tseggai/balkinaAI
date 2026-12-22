@@ -13,7 +13,6 @@ import {
   Linking,
   ScrollView,
   Image,
-  ActivityIndicator,
   Dimensions,
   NativeSyntheticEvent,
   NativeScrollEvent,
@@ -29,12 +28,17 @@ import { supabase } from '@/lib/supabase';
 import * as Location from 'expo-location';
 import * as SplashScreen from 'expo-splash-screen';
 import PaymentWebViewModal from '@/components/PaymentWebViewModal';
-import BalkinaLogo, { BalkinaLogoInline } from '@/components/BalkinaLogo';
+import { BalkinaLogoInline } from '@/components/BalkinaLogo';
 import PropertyStorefront, { StorefrontTenant } from '@/components/PropertyStorefront';
 import PropertyBookingFlow, { BookingService } from '@/components/PropertyBookingFlow';
 import VoiceInputButton from '@/components/VoiceInputButton';
 import PlaceStrip, { type NearbyPlace } from '@/components/PlaceStrip';
 import PlaceSection from '@/components/PlaceSection';
+import VoiceHero from '@/components/VoiceHero';
+import VoiceSheet from '@/components/VoiceSheet';
+import CategorySheet from '@/components/CategorySheet';
+import { loadAudio } from '@/lib/voice';
+import { voiceExamples } from '@/lib/voiceExamples';
 import PropertyBusinessPage, { BusinessSummary } from '@/components/PropertyBusinessPage';
 import PropertyAccountDrawer from '@/components/PropertyAccountDrawer';
 import PropertyMemberVerifyModal from '@/components/PropertyMemberVerifyModal';
@@ -1164,26 +1168,9 @@ const combinedStyles = StyleSheet.create({
 // ── Landing Screen Styles ───────────────────────────────────────────────────
 
 const landingStyles = StyleSheet.create({
-  categoriesGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    justifyContent: 'center',
-    paddingHorizontal: 16,
-  },
-  categoryChip: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    borderRadius: 24,
-    paddingHorizontal: 20,
-    paddingVertical: 11,
-  },
-  categoryChipText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#374151',
-  },
+  header: { alignItems: 'center', marginBottom: 20 },
+  context: { marginTop: 16, fontSize: 14, fontWeight: '700', color: '#6B7FC4', letterSpacing: 0.2 },
+  headline: { marginTop: 4, fontSize: 22, fontWeight: '700', color: '#111827', textAlign: 'center' },
 });
 
 // ── Action Button ───────────────────────────────────────────────────────────
@@ -1489,6 +1476,8 @@ export default function ChatScreen() {
   // Places (docs/PLACES.md): published places near the user, and the one being browsed.
   const [places, setPlaces] = useState<NearbyPlace[]>([]);
   const [activePlace, setActivePlace] = useState<NearbyPlace | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const conciergeInputRef = useRef<TextInput>(null);
   const [bookingTarget, setBookingTarget] = useState<{ tenantId: string; businessName: string; service: BookingService | null; extras?: string[]; packageName?: string; addOnTotal?: number } | null>(null);
   const [businessTarget, setBusinessTarget] = useState<{ summary: BusinessSummary; initialServiceId?: string } | null>(null);
@@ -3062,10 +3051,14 @@ export default function ChatScreen() {
   }
 
   if (!hasMessages) {
+    // The home screen: where you are, one big microphone, and typing as the quiet alternative.
+    const herePlace = places.find((p) => p.inside) ?? null;
+    const canSpeak = Boolean(userId) && loadAudio() !== null;
+    const examples = voiceExamples(herePlace);
     return (
       <SafeAreaView style={styles.container}>
         <View style={[styles.flex, { paddingBottom: kbPadding }]}>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 24, paddingTop: 60, paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 24, paddingTop: propertyData ? 60 : 18, paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
             {propertyData ? (
               /* White-label property landing */
               <>
@@ -3108,27 +3101,20 @@ export default function ChatScreen() {
             ) : (
               /* Standard Balkina landing */
               <>
-                <View style={{ alignItems: 'center', marginBottom: 24 }}>
-                  <BalkinaLogo size="large" />
-                  <Text style={styles.subtitle}>What would you like to book today?</Text>
+                <View style={landingStyles.header}>
+                  <BalkinaLogoInline />
+                  {herePlace ? <Text style={landingStyles.context}>{`You’re in ${herePlace.name}`}</Text> : null}
+                  <Text style={landingStyles.headline}>{herePlace ? 'What would you like to book?' : 'What would you like to book today?'}</Text>
                 </View>
                 <PlaceStrip places={places} onSelect={setActivePlace} />
-                {categoriesLoading ? (
-                  <ActivityIndicator size="small" color="#6B7FC4" style={{ marginTop: 20 }} />
-                ) : (
-                  <View style={landingStyles.categoriesGrid}>
-                    {activeCategories.map((cat) => (
-                      <TouchableOpacity
-                        key={cat.id}
-                        style={landingStyles.categoryChip}
-                        onPress={() => handleButtonPress(`Find ${cat.name} businesses near me [category_id:${cat.id}]`)}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={landingStyles.categoryChipText}>{cat.name}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
+                <VoiceHero
+                  canSpeak={canSpeak}
+                  examples={examples}
+                  disabled={isLoading}
+                  onMic={() => { Keyboard.dismiss(); setVoiceOpen(true); }}
+                  onExample={setInput}
+                  onBrowse={() => { Keyboard.dismiss(); setCategoriesOpen(true); }}
+                />
               </>
             )}
           </ScrollView>
@@ -3138,14 +3124,15 @@ export default function ChatScreen() {
               style={styles.textInput}
               value={input}
               onChangeText={setInput}
-              placeholder="Ask me anything..."
+              placeholder={!propertyData && canSpeak ? 'Or type it here…' : 'Ask me anything...'}
               placeholderTextColor="#9ca3af"
               multiline
               maxLength={2000}
               editable={!isLoading}
               blurOnSubmit={false}
             />
-            {userId ? <VoiceInputButton onTranscript={addVoiceText} disabled={isLoading} /> : null}
+            {/* The home screen has the big microphone; the small one stays for the property landing. */}
+            {userId && propertyData ? <VoiceInputButton onTranscript={addVoiceText} disabled={isLoading} /> : null}
             <TouchableOpacity
               style={[styles.sendBtn, (!input.trim() || isLoading) && styles.sendBtnDisabled]}
               onPress={() => sendMessage()}
@@ -3156,6 +3143,23 @@ export default function ChatScreen() {
           </View>
           </View>
         </View>
+        {propertyData ? null : (
+          <>
+            <VoiceSheet
+              visible={voiceOpen}
+              examples={examples}
+              onClose={() => setVoiceOpen(false)}
+              onSend={(text) => { setVoiceOpen(false); void sendMessage(text); }}
+            />
+            <CategorySheet
+              visible={categoriesOpen}
+              categories={activeCategories}
+              loading={categoriesLoading}
+              onClose={() => setCategoriesOpen(false)}
+              onPick={(cat) => { setCategoriesOpen(false); handleButtonPress(`Find ${cat.name} businesses near me [category_id:${cat.id}]`); }}
+            />
+          </>
+        )}
       </SafeAreaView>
     );
   }
