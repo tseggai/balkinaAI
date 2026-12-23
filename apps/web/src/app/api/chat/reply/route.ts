@@ -9,7 +9,7 @@
  *   pending       the message arrived and the answer is still being written: ask again shortly
  *   not_received  the message never arrived: it is safe to send it again
  */
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/server';
 import { proposesBooking } from '@/lib/chat-text';
