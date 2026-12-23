@@ -28,17 +28,18 @@ import { supabase } from '@/lib/supabase';
 import * as Location from 'expo-location';
 import * as SplashScreen from 'expo-splash-screen';
 import PaymentWebViewModal from '@/components/PaymentWebViewModal';
-import { BalkinaLogoInline } from '@/components/BalkinaLogo';
+import BalkinaLogo, { BalkinaLogoInline } from '@/components/BalkinaLogo';
 import PropertyStorefront, { StorefrontTenant } from '@/components/PropertyStorefront';
 import PropertyBookingFlow, { BookingService } from '@/components/PropertyBookingFlow';
 import VoiceInputButton from '@/components/VoiceInputButton';
 import PlaceStrip, { type NearbyPlace } from '@/components/PlaceStrip';
 import PlaceSection from '@/components/PlaceSection';
 import VoiceHero from '@/components/VoiceHero';
-import VoiceSheet from '@/components/VoiceSheet';
+import VoiceOverlay from '@/components/VoiceOverlay';
 import CategorySheet from '@/components/CategorySheet';
 import { loadAudio } from '@/lib/voice';
 import { voiceExamples } from '@/lib/voiceExamples';
+import { LANDING_FIELD, type Frame } from '@/lib/landingField';
 import PropertyBusinessPage, { BusinessSummary } from '@/components/PropertyBusinessPage';
 import PropertyAccountDrawer from '@/components/PropertyAccountDrawer';
 import PropertyMemberVerifyModal from '@/components/PropertyMemberVerifyModal';
@@ -1168,9 +1169,20 @@ const combinedStyles = StyleSheet.create({
 // ── Landing Screen Styles ───────────────────────────────────────────────────
 
 const landingStyles = StyleSheet.create({
-  header: { alignItems: 'center', marginBottom: 20 },
-  context: { marginTop: 16, fontSize: 14, fontWeight: '700', color: '#6B7FC4', letterSpacing: 0.2 },
-  headline: { marginTop: 4, fontSize: 22, fontWeight: '700', color: '#111827', textAlign: 'center' },
+  header: { alignItems: 'center', marginBottom: 24 },
+  slogan: { marginTop: 6, fontSize: 13, fontWeight: '500', color: '#6b7280', letterSpacing: 0.4 },
+  headline: { marginTop: 14, fontSize: 22, fontWeight: '700', color: '#111827', textAlign: 'center' },
+  // The home screen's chat field: no rule above it, taller, and 10 pt higher than in the chat.
+  inputBar: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 16, backgroundColor: '#fff' },
+  textInput: {
+    minHeight: LANDING_FIELD.minHeight, maxHeight: 140, backgroundColor: LANDING_FIELD.background, borderRadius: LANDING_FIELD.radius,
+    paddingHorizontal: LANDING_FIELD.paddingHorizontal, paddingTop: LANDING_FIELD.paddingVertical, paddingBottom: LANDING_FIELD.paddingVertical,
+    paddingRight: LANDING_FIELD.send + LANDING_FIELD.sendInset * 2 + 4, fontSize: LANDING_FIELD.fontSize, color: '#111827',
+  },
+  sendBtn: {
+    position: 'absolute', right: LANDING_FIELD.sendInset, bottom: LANDING_FIELD.sendInset, width: LANDING_FIELD.send, height: LANDING_FIELD.send,
+    borderRadius: LANDING_FIELD.send / 2, backgroundColor: '#6B7FC4', justifyContent: 'center', alignItems: 'center',
+  },
 });
 
 // ── Action Button ───────────────────────────────────────────────────────────
@@ -1477,6 +1489,11 @@ export default function ChatScreen() {
   const [places, setPlaces] = useState<NearbyPlace[]>([]);
   const [activePlace, setActivePlace] = useState<NearbyPlace | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceFrames, setVoiceFrames] = useState<{ mic: Frame | null; field: Frame | null }>({ mic: null, field: null });
+  // The last text that came from the microphone: while the chat field still holds it, the mic re-records.
+  const [heard, setHeard] = useState('');
+  const micRef = useRef<View>(null);
+  const fieldRef = useRef<View>(null);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const conciergeInputRef = useRef<TextInput>(null);
   const [bookingTarget, setBookingTarget] = useState<{ tenantId: string; businessName: string; service: BookingService | null; extras?: string[]; packageName?: string; addOnTotal?: number } | null>(null);
@@ -3055,10 +3072,24 @@ export default function ChatScreen() {
     const herePlace = places.find((p) => p.inside) ?? null;
     const canSpeak = Boolean(userId) && loadAudio() !== null;
     const examples = voiceExamples(herePlace);
+    const rerecord = heard !== '' && input === heard;
+    // The overlay covers the microphone and the chat field exactly, so it needs to know where they are.
+    const openVoice = () => {
+      Keyboard.dismiss();
+      const frameOf = (ref: React.RefObject<View | null>) => new Promise<Frame | null>((resolve) => {
+        const node = ref.current;
+        if (!node) { resolve(null); return; }
+        node.measureInWindow((x, y, width, height) => resolve(width > 0 && height > 0 ? { x, y, width, height } : null));
+      });
+      // With the keyboard up the field sits above it: wait for it to settle back first.
+      setTimeout(() => {
+        void Promise.all([frameOf(micRef), frameOf(fieldRef)]).then(([mic, field]) => { setVoiceFrames({ mic, field }); setVoiceOpen(true); });
+      }, kbPadding > 0 ? 280 : 0);
+    };
     return (
       <SafeAreaView style={styles.container}>
         <View style={[styles.flex, { paddingBottom: kbPadding }]}>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 24, paddingTop: propertyData ? 60 : 18, paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 24, paddingTop: propertyData ? 60 : 12, paddingBottom: propertyData ? 20 : 12 }} keyboardShouldPersistTaps="handled">
             {propertyData ? (
               /* White-label property landing */
               <>
@@ -3102,26 +3133,28 @@ export default function ChatScreen() {
               /* Standard Balkina landing */
               <>
                 <View style={landingStyles.header}>
-                  <BalkinaLogoInline />
-                  {herePlace ? <Text style={landingStyles.context}>{`You’re in ${herePlace.name}`}</Text> : null}
-                  <Text style={landingStyles.headline}>{herePlace ? 'What would you like to book?' : 'What would you like to book today?'}</Text>
+                  <BalkinaLogo size="medium" />
+                  <Text style={landingStyles.slogan}>Book in 30 seconds</Text>
+                  <Text style={landingStyles.headline}>What would you like to book?</Text>
                 </View>
                 <PlaceStrip places={places} onSelect={setActivePlace} />
                 <VoiceHero
                   canSpeak={canSpeak}
+                  lead={!canSpeak ? 'Ask for what you need' : rerecord ? 'Tap to re-record' : 'Tap and say what you need'}
                   examples={examples}
                   disabled={isLoading}
-                  onMic={() => { Keyboard.dismiss(); setVoiceOpen(true); }}
+                  micRef={micRef}
+                  onMic={openVoice}
                   onExample={setInput}
                   onBrowse={() => { Keyboard.dismiss(); setCategoriesOpen(true); }}
                 />
               </>
             )}
           </ScrollView>
-          <View style={styles.inputBar}>
-          <View style={{ position: 'relative' }}>
+          <View style={propertyData ? styles.inputBar : landingStyles.inputBar}>
+          <View ref={fieldRef} collapsable={false} style={{ position: 'relative' }}>
             <TextInput
-              style={styles.textInput}
+              style={propertyData ? styles.textInput : landingStyles.textInput}
               value={input}
               onChangeText={setInput}
               placeholder={!propertyData && canSpeak ? 'Or type it here…' : 'Ask me anything...'}
@@ -3134,7 +3167,7 @@ export default function ChatScreen() {
             {/* The home screen has the big microphone; the small one stays for the property landing. */}
             {userId && propertyData ? <VoiceInputButton onTranscript={addVoiceText} disabled={isLoading} /> : null}
             <TouchableOpacity
-              style={[styles.sendBtn, (!input.trim() || isLoading) && styles.sendBtnDisabled]}
+              style={[propertyData ? styles.sendBtn : landingStyles.sendBtn, (!input.trim() || isLoading) && styles.sendBtnDisabled]}
               onPress={() => sendMessage()}
               disabled={!input.trim() || isLoading}
             >
@@ -3145,11 +3178,19 @@ export default function ChatScreen() {
         </View>
         {propertyData ? null : (
           <>
-            <VoiceSheet
+            <VoiceOverlay
               visible={voiceOpen}
+              micFrame={voiceFrames.mic}
+              fieldFrame={voiceFrames.field}
               examples={examples}
               onClose={() => setVoiceOpen(false)}
-              onSend={(text) => { setVoiceOpen(false); void sendMessage(text); }}
+              onTranscript={(text) => {
+                // A re-recording replaces what the microphone wrote before; typed text is kept.
+                const next = input.trim() === '' || input === heard ? text : `${input.trim()} ${text}`;
+                setHeard(next);
+                setInput(next);
+                setVoiceOpen(false);
+              }}
             />
             <CategorySheet
               visible={categoriesOpen}
