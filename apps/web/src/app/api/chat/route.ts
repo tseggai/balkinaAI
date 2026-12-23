@@ -87,6 +87,7 @@ const tenantChatTools: OpenAI.ChatCompletionTool[] = [
           location_id: { type: 'string', description: 'UUID of the tenant location. Pass this to filter staff to those working at this location and use correct timezone. Always pass when available.' },
           date: { type: 'string', description: 'Date to check availability for in YYYY-MM-DD format. NEVER pass "tomorrow" — always resolve to actual date.' },
           offset: { type: 'number', description: 'Starting index for pagination (default 0). Use previous offset + 6 to get next page.' },
+          preferred_time: { type: 'string', description: 'The time of day the customer asked for, 24-hour HH:MM in the business\'s local time (e.g. "14:00" for "2 o\'clock in the afternoon"). ALWAYS pass it when the customer named a time. The result then has requested_time { available, staff, note } and available_slots holds the times nearest to it across all staff. Follow requested_time.note.' },
         },
         required: ['service_id', 'date'],
       },
@@ -742,6 +743,13 @@ export async function POST(request: Request) {
     tool_results: unknown;
   }[];
 
+  // What the assistant last said before this message. A booking may be created only when that reply
+  // put the booking in front of the customer (a summary, or a confirm / reserve / request button),
+  // so the customer's current message can be a confirmation. The prompt asks for this too, but the
+  // model has booked straight from a first message ("beard trim tomorrow at 11").
+  const lastAssistantText = [...history].reverse().find((m) => m.role === 'assistant' && (m.content ?? '').trim().length > 0)?.content ?? '';
+  const bookingWasProposed = /summary_card|\[\[button:[^\]]*(confirm|reserv|request|book|potvrd|rezerv|zaka[zž])/i.test(lastAssistantText);
+
   // Rebuild messages array for OpenAI
   const messages: OpenAI.ChatCompletionMessageParam[] = [];
   for (const msg of history) {
@@ -1062,7 +1070,13 @@ export async function POST(request: Request) {
 
             let result: { success: boolean; data?: unknown; error?: string };
             const tTool = Date.now();
-            try {
+            if ((toolCall.name === 'create_booking' || toolCall.name === 'book_appointment') && !bookingWasProposed) {
+              console.log('[chat] create_booking refused: no summary was shown before this message');
+              result = {
+                success: false,
+                error: 'NOT_CONFIRMED: nothing was booked. The customer has not seen and confirmed this booking yet. Now show the summary_card (service, business, staff, date, time, price, deposit) with [[button:Confirm Booking]] [[button:Change something]] and stop. Call create_booking only after the customer confirms in their next message. Do not say the booking is made.',
+              };
+            } else try {
               result = await executeTool(
                 toolCall.name,
                 parsedInput,
