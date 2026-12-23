@@ -183,6 +183,23 @@ async function realLocationId(supabase: AdminClient, value: unknown): Promise<st
   return data ? value : undefined;
 }
 
+/** Minutes after midnight for "14:00", "2 PM" or "2:30 pm"; null when the text is not a time of day. */
+function clockMinutes(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const m = value.trim().toLowerCase().replace(/\./g, '').match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = Number(m[2] ?? 0);
+  if (m[3] === 'pm' && hour < 12) hour += 12;
+  if (m[3] === 'am' && hour === 12) hour = 0;
+  return hour > 23 || minute > 59 ? null : hour * 60 + minute;
+}
+
+function clockLabel(minutes: number): string {
+  const hour = Math.floor(minutes / 60);
+  return `${hour % 12 === 0 ? 12 : hour % 12}:${String(minutes % 60).padStart(2, '0')} ${hour >= 12 ? 'PM' : 'AM'}`;
+}
+
 async function inferLocationForService(
   supabase: AdminClient,
   serviceId: string,
@@ -1687,8 +1704,34 @@ export async function handleCheckAvailability(
 
   // Paginate: return max 6 slots per call
   const totalSlots = slots.length;
-  const pagedSlots = slots.slice(offset, offset + MAX_SLOTS);
-  const hasMore = offset + MAX_SLOTS < totalSlots;
+  let pagedSlots = slots.slice(offset, offset + MAX_SLOTS);
+  let hasMore = offset + MAX_SLOTS < totalSlots;
+
+  // The customer named a time ("at 2 tomorrow"): answer about that time. The list is built staff by
+  // staff, so its first page is one person's morning, and the model used to offer 9:00 for a 2 PM
+  // request. Return the slots nearest the requested time across all staff, and say whether it is free.
+  const wanted = offset === 0 ? clockMinutes(input.preferred_time) : null;
+  let requested: { time: string; available: boolean; staff: string[]; note: string } | undefined;
+  if (wanted !== null && totalSlots > 0) {
+    const at = (slot: { local_time: string }) => clockMinutes(slot.local_time) ?? 0;
+    const exact = slots.filter((slot) => at(slot) === wanted);
+    pagedSlots = [...slots]
+      .sort((a, b) => Math.abs(at(a) - wanted) - Math.abs(at(b) - wanted) || at(a) - at(b))
+      .slice(0, Math.max(MAX_SLOTS, exact.length))
+      .sort((a, b) => at(a) - at(b));
+    hasMore = totalSlots > pagedSlots.length;
+    const label = clockLabel(wanted);
+    requested = {
+      time: label,
+      available: exact.length > 0,
+      staff: exact.map((slot) => slot.staff_name),
+      note: exact.length > 0
+        ? `${label} is available with ${exact.map((slot) => slot.staff_name).join(', ')}. Offer ${label}; do not say it is unavailable.`
+        : `${label} is not available on ${date}. available_slots holds the nearest free times; offer those.`,
+    };
+  } else if (wanted !== null) {
+    requested = { time: clockLabel(wanted), available: false, staff: [], note: `Nothing is free on ${date}. Offer another day.` };
+  }
 
   // Build debug info
   const nowUtc = new Date().toISOString();
@@ -1717,7 +1760,9 @@ export async function handleCheckAvailability(
       total_slots: totalSlots,
       offset,
       has_more: hasMore,
-      next_offset: hasMore ? offset + MAX_SLOTS : null,
+      // With a requested time the page is the nearest slots, not the first six; call again without preferred_time to page.
+      next_offset: hasMore && !requested ? offset + MAX_SLOTS : null,
+      requested_time: requested,
       customer_appointments_on_this_day: customerAppointments.length > 0 ? customerAppointments : undefined,
       _debug_availability: debugInfo,
     },
