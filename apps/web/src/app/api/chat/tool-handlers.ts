@@ -171,6 +171,18 @@ function filterServicesForLocation(
  * Auto-infer the best location for a service when the AI doesn't pass location_id.
  * Uses service_locations + user coordinates to pick the closest matching location.
  */
+/**
+ * The model sometimes fills location_id with another id it has seen, most often the business's own
+ * id. A staff filter on such a value matches nobody ("no staff available" for a free slot), so a
+ * location id counts only when it is a real location; otherwise the caller infers one.
+ */
+async function realLocationId(supabase: AdminClient, value: unknown): Promise<string | undefined> {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) return undefined;
+  const { data } = await supabase.from('tenant_locations').select('id').eq('id', value).maybeSingle();
+  if (!data) console.log('[location] ignoring location_id that is not a location:', value);
+  return data ? value : undefined;
+}
+
 async function inferLocationForService(
   supabase: AdminClient,
   serviceId: string,
@@ -1321,7 +1333,7 @@ export async function handleGetStaff(
   userLocation?: { latitude: number; longitude: number } | null,
 ): Promise<ToolResult> {
   const serviceId = input.service_id as string | undefined;
-  let locationId = input.location_id as string | undefined;
+  let locationId = await realLocationId(supabase, input.location_id);
 
   // Auto-infer location from service_locations when AI doesn't pass location_id
   if (!locationId && serviceId) {
@@ -1401,7 +1413,7 @@ export async function handleCheckAvailability(
   const serviceId = input.service_id as string;
   const date = input.date as string; // YYYY-MM-DD
   const staffId = input.staff_id as string | undefined;
-  let locationId = input.location_id as string | undefined;
+  let locationId = await realLocationId(supabase, input.location_id);
   const offset = (input.offset as number) || 0;
   const MAX_SLOTS = 6;
 
@@ -1724,7 +1736,7 @@ export async function handleBookAppointment(
   const serviceId = input.service_id as string;
   const startTime = input.start_time as string;
   const staffId = (input.staff_id as string) || null;
-  const locationId = (input.location_id as string) || null;
+  const locationId = (await realLocationId(supabase, input.location_id)) ?? null;
   const selectedExtras = (input.selected_extras as { extra_id: string; quantity?: number }[] | undefined) ?? [];
   const couponCode = (input.coupon_code as string) || null;
   const loyaltyPointsToRedeem = (input.loyalty_points_to_redeem as number) || 0;

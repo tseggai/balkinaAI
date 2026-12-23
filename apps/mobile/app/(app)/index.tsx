@@ -36,9 +36,8 @@ import PlaceStrip, { type NearbyPlace } from '@/components/PlaceStrip';
 import PlaceSection from '@/components/PlaceSection';
 import VoiceHero from '@/components/VoiceHero';
 import VoiceOverlay from '@/components/VoiceOverlay';
-import CategorySheet from '@/components/CategorySheet';
+import CategoryOverlay from '@/components/CategoryOverlay';
 import { loadAudio } from '@/lib/voice';
-import { voiceExamples } from '@/lib/voiceExamples';
 import { LANDING_FIELD, type Frame } from '@/lib/landingField';
 import PropertyBusinessPage, { BusinessSummary } from '@/components/PropertyBusinessPage';
 import PropertyAccountDrawer from '@/components/PropertyAccountDrawer';
@@ -756,29 +755,36 @@ function BookingOptionsComponent({ data, onSubmit, currency: currencyProp }: { d
       {data.packages.length > 0 ? (
         <>
           <Text style={combinedStyles.sectionLabel}>Package deals</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 8 }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 10 }} contentContainerStyle={{ paddingRight: 4 }}>
             {data.packages.map((pkg) => {
               const isSelected = selectedPackage === pkg.name;
               return (
                 <TouchableOpacity
                   key={pkg.id}
-                  style={[combinedStyles.packageChip, isSelected && combinedStyles.packageChipSelected]}
+                  style={[combinedStyles.packageCard, isSelected && combinedStyles.packageCardSelected]}
                   onPress={() => setSelectedPackage(isSelected ? null : pkg.name)}
-                  activeOpacity={0.7}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
                 >
-                  {pkg.customer_owned ? (
-                    <View style={richCardStyles.ownedBadge}>
-                      <Text style={richCardStyles.ownedBadgeText}>OWNED</Text>
+                  <View style={combinedStyles.packageTop}>
+                    <View style={[combinedStyles.packageTag, pkg.customer_owned && combinedStyles.packageTagOwned]}>
+                      <Ionicons name={pkg.customer_owned ? 'checkmark-circle' : 'gift-outline'} size={11} color={pkg.customer_owned ? '#047857' : '#4F5FA8'} />
+                      <Text style={[combinedStyles.packageTagText, pkg.customer_owned && combinedStyles.packageTagTextOwned]}>{pkg.customer_owned ? 'YOURS' : 'PACKAGE'}</Text>
                     </View>
-                  ) : null}
-                  <Text style={[combinedStyles.packageChipName, isSelected && combinedStyles.packageChipNameSelected]}>{pkg.name}</Text>
-                  {pkg.customer_owned && pkg.sessions_remaining != null ? (
-                    <Text style={[combinedStyles.packageChipDetail, isSelected && combinedStyles.packageChipDetailSelected]}>{pkg.sessions_remaining} left</Text>
-                  ) : (
-                    <Text style={[combinedStyles.packageChipDetail, isSelected && combinedStyles.packageChipDetailSelected]}>{formatPrice(pkg.price, cc)}</Text>
-                  )}
+                    <Ionicons name={isSelected ? 'checkmark-circle' : 'ellipse-outline'} size={20} color={isSelected ? '#6B7FC4' : '#cbd5e1'} />
+                  </View>
+                  <Text style={combinedStyles.packageName} numberOfLines={1}>{pkg.name}</Text>
+                  <Text style={combinedStyles.packagePrice}>
+                    {pkg.customer_owned && pkg.sessions_remaining != null ? `${pkg.sessions_remaining} left` : formatPrice(pkg.price, cc)}
+                  </Text>
                   {pkg.service_names && pkg.service_names.length > 0 ? (
-                    <Text style={[combinedStyles.packageChipDetail, isSelected && combinedStyles.packageChipDetailSelected]} numberOfLines={2}>{pkg.service_names.join(', ')}</Text>
+                    <View style={combinedStyles.packageIncludes}>
+                      {pkg.service_names.slice(0, 3).map((name, i) => (
+                        <Text key={`${pkg.id}-${i}`} style={combinedStyles.packageInclude} numberOfLines={1}>{`·  ${name}`}</Text>
+                      ))}
+                      {pkg.service_names.length > 3 ? <Text style={combinedStyles.packageInclude}>{`·  +${pkg.service_names.length - 3} more`}</Text> : null}
+                    </View>
                   ) : null}
                 </TouchableOpacity>
               );
@@ -826,7 +832,15 @@ function BookingOptionsComponent({ data, onSubmit, currency: currencyProp }: { d
       ) : null}
       <TouchableOpacity style={richCardStyles.extrasDoneBtn} onPress={handleDone} activeOpacity={0.7}>
         <Text style={richCardStyles.extrasDoneBtnText}>
-          {selectedPackage || extraQuantities.size > 0 ? 'Continue with selections →' : 'Skip →'}
+          {selectedPackage && extraQuantities.size === 0
+            ? `Continue with ${selectedPackage} →`
+            : selectedPackage || extraQuantities.size > 0
+              ? 'Continue with selections →'
+              : data.packages.length > 0 && data.extras.length > 0
+                ? 'Continue without add-ons →'
+                : data.packages.length > 0
+                  ? 'Continue without a package →'
+                  : 'Continue without extras →'}
         </Text>
       </TouchableOpacity>
     </View>
@@ -1164,14 +1178,25 @@ const combinedStyles = StyleSheet.create({
   packageChipNameSelected: { color: '#4338ca' },
   packageChipDetail: { fontSize: 13, color: '#9ca3af', marginTop: 2 },
   packageChipDetailSelected: { color: '#6B7FC4' },
+  // A package is a different kind of choice from an extra, so it gets its own card: tinted, tagged, with what it includes.
+  packageCard: { width: 208, backgroundColor: '#F4F6FC', borderRadius: 16, borderWidth: 1.5, borderColor: '#E3E8F6', paddingHorizontal: 14, paddingTop: 12, paddingBottom: 14, marginRight: 10 },
+  packageCardSelected: { borderColor: '#6B7FC4', backgroundColor: '#EEF2FF' },
+  packageTop: { flexDirection: 'row' as const, alignItems: 'center' as const, justifyContent: 'space-between' as const, marginBottom: 10 },
+  packageTag: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 4, backgroundColor: '#fff', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, borderWidth: 1, borderColor: '#DDE3F5' },
+  packageTagOwned: { borderColor: '#A7F3D0', backgroundColor: '#ECFDF5' },
+  packageTagText: { fontSize: 10, fontWeight: '700', color: '#4F5FA8', letterSpacing: 0.8 },
+  packageTagTextOwned: { color: '#047857' },
+  packageName: { fontSize: 16, fontWeight: '700', color: '#111827' },
+  packagePrice: { fontSize: 18, fontWeight: '800', color: '#6B7FC4', marginTop: 2 },
+  packageIncludes: { marginTop: 8, gap: 2 },
+  packageInclude: { fontSize: 12.5, color: '#4b5563' },
 });
 
 // ── Landing Screen Styles ───────────────────────────────────────────────────
 
 const landingStyles = StyleSheet.create({
-  header: { alignItems: 'center', marginBottom: 24 },
-  slogan: { marginTop: 6, fontSize: 13, fontWeight: '500', color: '#6b7280', letterSpacing: 0.4 },
-  headline: { marginTop: 14, fontSize: 22, fontWeight: '700', color: '#111827', textAlign: 'center' },
+  header: { alignItems: 'center', marginBottom: 22 },
+  headline: { marginTop: 12, fontSize: 19, fontWeight: '700', color: '#111827', textAlign: 'center' },
   // The home screen's chat field: no rule above it, taller, and 10 pt higher than in the chat.
   inputBar: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 16, backgroundColor: '#fff' },
   textInput: {
@@ -1489,6 +1514,8 @@ export default function ChatScreen() {
   const [places, setPlaces] = useState<NearbyPlace[]>([]);
   const [activePlace, setActivePlace] = useState<NearbyPlace | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  // Example requests from the server: each names a real business nearby and one of its services.
+  const [examples, setExamples] = useState<string[]>([]);
   const [voiceFrames, setVoiceFrames] = useState<{ mic: Frame | null; field: Frame | null }>({ mic: null, field: null });
   // The last text that came from the microphone: while the chat field still holds it, the mic re-records.
   const [heard, setHeard] = useState('');
@@ -1562,8 +1589,8 @@ export default function ChatScreen() {
         const q = userCoords ? `?lat=${userCoords.latitude}&lng=${userCoords.longitude}` : '';
         const res = await fetch(`${API_BASE}/api/places${q}`);
         if (!res.ok) return;
-        const data = (await res.json()) as { places?: NearbyPlace[] };
-        if (!cancelled) setPlaces(data.places ?? []);
+        const data = (await res.json()) as { places?: NearbyPlace[]; examples?: string[] };
+        if (!cancelled) { setPlaces(data.places ?? []); setExamples(data.examples ?? []); }
       } catch { /* the home screen works without the strip */ }
     })();
     return () => { cancelled = true; };
@@ -3069,9 +3096,7 @@ export default function ChatScreen() {
 
   if (!hasMessages) {
     // The home screen: where you are, one big microphone, and typing as the quiet alternative.
-    const herePlace = places.find((p) => p.inside) ?? null;
     const canSpeak = Boolean(userId) && loadAudio() !== null;
-    const examples = voiceExamples(herePlace);
     const rerecord = heard !== '' && input === heard;
     // The overlay covers the microphone and the chat field exactly, so it needs to know where they are.
     const openVoice = () => {
@@ -3134,8 +3159,7 @@ export default function ChatScreen() {
               <>
                 <View style={landingStyles.header}>
                   <BalkinaLogo size="medium" />
-                  <Text style={landingStyles.slogan}>Book in 30 seconds</Text>
-                  <Text style={landingStyles.headline}>What would you like to book?</Text>
+                  <Text style={landingStyles.headline}>Book in 30 seconds</Text>
                 </View>
                 <PlaceStrip places={places} onSelect={setActivePlace} />
                 <VoiceHero
@@ -3192,7 +3216,7 @@ export default function ChatScreen() {
                 setVoiceOpen(false);
               }}
             />
-            <CategorySheet
+            <CategoryOverlay
               visible={categoriesOpen}
               categories={activeCategories}
               loading={categoriesLoading}
