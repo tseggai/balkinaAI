@@ -11,6 +11,7 @@
 import OpenAI from 'openai';
 import { placeMembers, placeNamedIn, visiblePlaces } from '@/lib/places';
 import { cardFilter, slotButtons, slotsCard, type FreeSlot, type SlotsCard } from '@/lib/chat-cards';
+import { resolveRequest } from '@/lib/resolve-request';
 import { markdownImageFilter, proposesBooking } from '@/lib/chat-text';
 import { getLabels, normalizeBusinessType, memberTypeLabel } from '@balkina/shared';
 import { createAdminClient } from '@/lib/supabase/server';
@@ -398,9 +399,6 @@ ${paymentsEnabled
 `;
 }
 
-// The text above "## This Request" is identical for every customer and every minute, so the model
-// provider caches it between requests (a shorter wait before each round). Keep what changes per
-// request (time, customer, location, history) in that last section.
 function buildDiscoverySystemPrompt(
   customerName: string | null,
   customerPhone: string | null,
@@ -443,8 +441,10 @@ Card types and fields:
 COMBINED CARDS: The app renders business_with_services as business cards (horizontally scrollable) with service chips below the selected business. staff_with_slots shows staff avatars with time slot chips below. booking_options renders package chips + extras grid together. This reduces user taps and API calls.
 
 ## Date & Time
-The current date and time, TODAY, TOMORROW and next week are given under "This Request" at the end of these instructions. Always pass YYYY-MM-DD to tools.
-Hide [[button:Today]] if the PST hour is 17 or later. Format next-week buttons as: [[button:Mon Mar 16]]
+NOW: ${currentDate}
+${dateInfo ? `TODAY: ${dateInfo.todayISO} | TOMORROW: ${dateInfo.tomorrowISO} | NEXT WEEK: ${dateInfo.nextWeekMondayISO} to ${dateInfo.nextWeekSundayISO} | HOUR (PST): ${dateInfo.currentHourPST}
+"tomorrow" → ${dateInfo.tomorrowISO}, "today" → ${dateInfo.todayISO}. Always pass YYYY-MM-DD to tools.
+Hide [[button:Today]] if PST hour ≥ 17. Format next-week buttons as: [[button:Mon Mar 16]]` : ''}
 Date parsing: "next [day]" = next calendar week, "this [day]" = current week, bare "[day]" = nearest upcoming. Resolve to YYYY-MM-DD before any tool call. If ambiguous, confirm first.
 
 ## Format Rules
@@ -453,10 +453,10 @@ NEVER list time slots as plain text and NEVER write a staff_with_slots card your
 Use [[link:Label|URL]] for links. Never paste raw URLs.
 
 ## Customer Info
-Who the customer is, is given under "This Request" at the end of these instructions.
+${customerSection}
 
 ## Location
-The customer's coordinates, when known, are given under "This Request" at the end. With coordinates: skip asking for location and pass them to find_businesses. Without: ask [[button:Near Me]] [[button:Enter City/Zip]]
+${userLocation ? `User location: ${userLocation.latitude}, ${userLocation.longitude}. Skip asking for location — pass coordinates to find_businesses.` : 'No location yet. Ask: [[button:Near Me]] [[button:Enter City/Zip]]'}
 When user provides a city name, zip code, or place name (e.g. "Tivat", "Montenegro", "94538"), pass it as location_query to find_businesses. The tool will geocode it automatically. Also pass coordinates if available — location_query overrides them when no coordinates are given.
 
 ## Booking Flow (strict order, one step per message, skip steps already answered)
@@ -477,7 +477,7 @@ STAFF AT A SPECIFIC BUSINESS: When user asks "Who's the best [role] at [business
    Max 5 businesses sorted by distance. Add [[button:Show more businesses]] if has_more. Skip businesses with has_availability: false.
    User taps a service chip → app sends "[service name] at [business name]".
    If user already specified a service type, auto-match from the services list.
-2. MANDATORY DATE STEP — NEVER skip this. Always ask for the date before showing time slots: [[button:Today]] [[button:Tomorrow]] [[button:Next Week]] [[button:Pick a Date]]. Even if the user came from a recommendation question, you MUST ask for the date. Do NOT show time slots without a confirmed date.
+2. DATE STEP — time slots always need a day. If the customer has NOT named one, ask: [[button:Today]] [[button:Tomorrow]] [[button:Next Week]] [[button:Pick a Date]] and wait. If they already named a day in their message ("tomorrow", "this Friday", "on the 25th", a date), that day IS the confirmed date: resolve it to YYYY-MM-DD yourself, do NOT ask them to confirm it, and go straight on to step 3 in the same turn. Never show time slots without a day.
 3. TIMES — call check_availability with service_id, the date the user selected and location_id (the closest location from find_businesses results; add preferred_time when the customer named a time). Do NOT call get_staff first: check_availability already returns who is free and when. Then reply with ONE short sentence that names the service, the business and the date, and [[SLOTS]] on a line of its own. Example:
    Here are the times for Sunset Charter at Lxry42 on Friday, December 25:
    [[SLOTS]]
@@ -492,7 +492,7 @@ STAFF AT A SPECIFIC BUSINESS: When user asks "Who's the best [role] at [business
 
 GATES: Steps 4 and 5 are mandatory checks — never skip. Always WAIT for user response at steps 4 and 5. Never call create_booking without showing summary_card and receiving explicit confirmation.
 
-## Key Rules
+${behaviorContext}## Key Rules
 - ACCURACY IS CRITICAL. Never invent data. Only present what tool calls return. Copy names, IDs, distances, ratings, review counts EXACTLY from results. If avg_rating is null or 0, do NOT mention a rating — say "No reviews yet" instead. Never fabricate star ratings or review counts.
 - SERVICE TYPE MATCHING: When user asks for a specific service (e.g. "barber", "haircut"), pass it as service_type to find_businesses. Only show businesses that ACTUALLY offer that service. If find_businesses returns businesses without matching services, tell the user honestly "I didn't find that specific service nearby" rather than showing unrelated businesses.
 - find_businesses: call fresh for each new booking intent or service type change. Empty query = all nearby businesses.
@@ -515,14 +515,7 @@ GATES: Steps 4 and 5 are mandatory checks — never skip. Always WAIT for user r
 - If find_businesses returns no results, say "I didn't find any [service] providers in your area" and offer: [[button:Search by City/Zip]] [[button:Show All Businesses]] [[button:Try Different Service]]. Never blame a "technical issue".
 - When user taps "Search by City/Zip" and provides a city/zip, call find_businesses with location_query set to the city/zip text. Do NOT just echo it back — actually search.
 - Only help with finding businesses and booking on Balkina AI. No medical, legal, or financial advice.
-
-## This Request
-NOW: ${currentDate}
-${dateInfo ? `TODAY: ${dateInfo.todayISO} | TOMORROW: ${dateInfo.tomorrowISO} | NEXT WEEK: ${dateInfo.nextWeekMondayISO} to ${dateInfo.nextWeekSundayISO} | HOUR (PST): ${dateInfo.currentHourPST}
-"tomorrow" → ${dateInfo.tomorrowISO}, "today" → ${dateInfo.todayISO}.` : ''}
-Customer: ${customerSection}
-${userLocation ? `User location: ${userLocation.latitude}, ${userLocation.longitude}.` : 'User location: not known yet.'}
-${behaviorContext}`;
+`;
 }
 
 // ── Request handler ──────────────────────────────────────────────────────────
@@ -990,8 +983,157 @@ export async function POST(request: Request) {
       let turnSlotsCard: SlotsCard | null = null;
       const cardSource = { slots: () => turnSlotsCard, buttons: () => (turnSlotsCard ? '' : slotButtons(turnSlots)) };
 
+      // One tool call: run it, keep what the reply needs (free times, business data for the app),
+      // and return what the model reads.
+      const runTool = async (toolCall: { id: string; name: string; arguments: string }): Promise<{ tool_use_id: string; content: string }> => {
+            // Stream tool call notification
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ type: 'tool_call', name: toolCall.name })}\n\n`,
+              ),
+            );
+
+            let parsedInput: Record<string, unknown> = {};
+            try {
+              parsedInput = JSON.parse(toolCall.arguments) as Record<
+                string,
+                unknown
+              >;
+            } catch {
+              // Empty or malformed arguments — use empty object
+            }
+
+            // In discovery mode, the AI passes tenant_id from find_businesses results
+            // The model sometimes invents an id from the business name ("dan-the-barber"); only a real
+            // UUID may replace the business this chat is already about.
+            const givenTenantId = typeof parsedInput.tenant_id === 'string' && UUID_RE.test(parsedInput.tenant_id) ? parsedInput.tenant_id : '';
+            // A chat opened on one business stays on it, whatever id the model sends.
+            const effectiveTenantId = tenantId ? resolvedTenantId : givenTenantId || resolvedTenantId;
+
+            let result: { success: boolean; data?: unknown; error?: string };
+            const tTool = Date.now();
+            if ((toolCall.name === 'create_booking' || toolCall.name === 'book_appointment') && !bookingWasProposed) {
+              console.log('[chat] create_booking refused: no summary was shown before this message');
+              result = {
+                success: false,
+                error: 'NOT_CONFIRMED: nothing was booked. The customer has not seen and confirmed this booking yet. Now show the summary_card (service, business, staff, date, time, price, deposit) with [[button:Confirm Booking]] [[button:Change something]] and stop. Call create_booking only after the customer confirms in their next message. Do not say the booking is made.',
+              };
+            } else try {
+              result = await executeTool(
+                toolCall.name,
+                parsedInput,
+                supabase,
+                effectiveTenantId,
+                {
+                  customerId: chatSession!.customer_id,
+                  customerName:
+                    chatSession!.customer_name ?? customerName ?? null,
+                  customerPhone:
+                    chatSession!.customer_phone ?? customerPhone ?? null,
+                  customerEmail: resolvedEmail,
+                  chatSessionId: chatSession!.id,
+                  userId: userId ?? null,
+                  propertyTenantIds: propertyTenantIds.length ? propertyTenantIds : null,
+                  scopeName,
+                },
+                userLatitude && userLongitude ? { latitude: userLatitude, longitude: userLongitude } : null,
+              );
+            } catch (toolErr) {
+              console.error(`[chat] Tool "${toolCall.name}" execution failed:`, toolErr instanceof Error ? toolErr.stack : toolErr);
+              result = { success: false, error: `Tool ${toolCall.name} failed: ${toolErr instanceof Error ? toolErr.message : 'Unknown error'}` };
+            }
+
+            console.log(`[chat] ⏱ Tool "${toolCall.name}" executed in ${Date.now() - tTool}ms (success: ${result.success})`);
+
+            // Every free time of the day stays on the server for the card; the model reads one page.
+            const { _slots: daySlots, _debug: _unused, ...forModel } = result as typeof result & { _slots?: FreeSlot[]; _debug?: unknown };
+            void _unused;
+            if (toolCall.name === 'check_availability' && result.success && Array.isArray(daySlots)) {
+              const day = String((result.data as { date?: string } | undefined)?.date ?? '');
+              if (day !== turnSlotsDate) { turnSlots = []; turnSlotsDate = day; }
+              turnSlots = [...turnSlots, ...daySlots];
+              const staffIds = [...new Set(turnSlots.map((slot) => slot.staff_id).filter((id): id is string => !!id))];
+              const pictures = new Map<string, string | null>();
+              if (staffIds.length > 0) {
+                const { data: staffRows } = await supabase.from('staff').select('id, image_url').in('id', staffIds);
+                for (const row of (staffRows ?? []) as { id: string; image_url: string | null }[]) pictures.set(row.id, row.image_url);
+              }
+              turnSlotsCard = slotsCard(turnSlots, pictures);
+            }
+
+            const forHistory = { tool_use_id: toolCall.id, content: JSON.stringify(forModel) };
+
+            // Stream structured tool data to the client so it can render
+            // cards deterministically without relying on the AI's formatting.
+            if (toolCall.name === 'find_businesses' && result && typeof result === 'object' && 'success' in result && (result as { success: boolean }).success) {
+              const fbResult = result as { data?: { businesses?: unknown[] } };
+              if (fbResult.data?.businesses) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ type: 'tool_data', tool: 'find_businesses', data: fbResult.data })}\n\n`,
+                  ),
+                );
+              }
+            }
+
+            // Stream debug info for get_staff and check_availability
+            if ((toolCall.name === 'get_staff' || toolCall.name === 'check_availability') && result && typeof result === 'object' && '_debug' in result) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ type: 'debug', tool: toolCall.name, debug: (result as { _debug: unknown })._debug })}\n\n`,
+                ),
+              );
+            }
+            return forHistory;
+      };
+
       const chatStartTime = Date.now();
       try {
+        // A message that names the business, the service and the day in full ("Sunset charter at
+        // Lxry42 this Friday") needs no model round to work out what to look up: the search and the
+        // availability check run here, side by side, and the model only writes the answer. Stored
+        // like any tool round, so the rest of the conversation reads the same.
+        const named = tenantId ? null : await resolveRequest(supabase, message, {
+          tenantIds: propertyTenantIds.length ? propertyTenantIds : null,
+          at: userLatitude && userLongitude ? { lat: userLatitude, lng: userLongitude } : null,
+        }).catch(() => null);
+        if (named?.date && named.service.service_type !== 'table' && named.service.service_type !== 'event') {
+          const callId = () => `call_pre_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+          const preCalls = [
+            { id: callId(), name: 'find_businesses', arguments: JSON.stringify({ query: named.business.name, ...(userLatitude && userLongitude ? { latitude: userLatitude, longitude: userLongitude } : {}) }) },
+            {
+              id: callId(),
+              name: 'check_availability',
+              arguments: JSON.stringify({
+                tenant_id: named.business.id,
+                service_id: named.service.id,
+                date: named.date,
+                ...(named.business.closest_location_id ? { location_id: named.business.closest_location_id } : {}),
+                ...(named.time ? { preferred_time: named.time } : {}),
+              }),
+            },
+          ];
+          const preResults = await Promise.all(preCalls.map((call) => runTool(call)));
+          await supabase.from('chat_messages').insert({
+            session_id: chatSession!.id,
+            role: 'assistant',
+            content: '',
+            tool_calls: preCalls.map((call) => ({ id: call.id, name: call.name, input: JSON.parse(call.arguments) as Record<string, unknown> })),
+            tool_results: preResults,
+          } as never);
+          const asked = `${named.service.name} at ${named.business.name} on ${named.date}${named.time_label ? ` at ${named.time_label}` : ''}`;
+          currentMessages = [
+            {
+              role: 'system',
+              content: `${systemPrompt}\n\n## Recognised Request\nThe customer asked for ${asked}. The search and the availability check for exactly that are already done: their results follow the customer's message. The day is given, so do NOT ask for or confirm the date, and do not call find_businesses or check_availability again for this request. Answer now with ONE short sentence that names the service, the business and the date${named.time_label ? `, and says whether ${named.time_label} is free (requested_time in the result)` : ''}, then [[SLOTS]] on a line of its own. If the result holds no free times, say so and offer another day with date buttons.`,
+            },
+            ...messages,
+            { role: 'assistant', content: null, tool_calls: preCalls.map((call) => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } })) },
+            ...preResults.map((r) => ({ role: 'tool' as const, tool_call_id: r.tool_use_id, content: r.content })),
+          ];
+          console.log(`[chat] ⏱ Pre-fetched "${asked}" in ${Date.now() - chatStartTime}ms`);
+        }
+
         while (toolRound < MAX_TOOL_ROUNDS) {
           const tRound = Date.now();
           console.log(`[chat] ⏱ Starting OpenAI round ${toolRound + 1}`);
@@ -1070,109 +1212,7 @@ export async function POST(request: Request) {
           const toolCallsList = Array.from(toolCalls.values());
           const toolResults: { tool_use_id: string; content: string }[] = [];
 
-          for (const toolCall of toolCallsList) {
-            // Stream tool call notification
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({ type: 'tool_call', name: toolCall.name })}\n\n`,
-              ),
-            );
-
-            let parsedInput: Record<string, unknown> = {};
-            try {
-              parsedInput = JSON.parse(toolCall.arguments) as Record<
-                string,
-                unknown
-              >;
-            } catch {
-              // Empty or malformed arguments — use empty object
-            }
-
-            // In discovery mode, the AI passes tenant_id from find_businesses results
-            // The model sometimes invents an id from the business name ("dan-the-barber"); only a real
-            // UUID may replace the business this chat is already about.
-            const givenTenantId = typeof parsedInput.tenant_id === 'string' && UUID_RE.test(parsedInput.tenant_id) ? parsedInput.tenant_id : '';
-            // A chat opened on one business stays on it, whatever id the model sends.
-            const effectiveTenantId = tenantId ? resolvedTenantId : givenTenantId || resolvedTenantId;
-
-            let result: { success: boolean; data?: unknown; error?: string };
-            const tTool = Date.now();
-            if ((toolCall.name === 'create_booking' || toolCall.name === 'book_appointment') && !bookingWasProposed) {
-              console.log('[chat] create_booking refused: no summary was shown before this message');
-              result = {
-                success: false,
-                error: 'NOT_CONFIRMED: nothing was booked. The customer has not seen and confirmed this booking yet. Now show the summary_card (service, business, staff, date, time, price, deposit) with [[button:Confirm Booking]] [[button:Change something]] and stop. Call create_booking only after the customer confirms in their next message. Do not say the booking is made.',
-              };
-            } else try {
-              result = await executeTool(
-                toolCall.name,
-                parsedInput,
-                supabase,
-                effectiveTenantId,
-                {
-                  customerId: chatSession!.customer_id,
-                  customerName:
-                    chatSession!.customer_name ?? customerName ?? null,
-                  customerPhone:
-                    chatSession!.customer_phone ?? customerPhone ?? null,
-                  customerEmail: resolvedEmail,
-                  chatSessionId: chatSession!.id,
-                  userId: userId ?? null,
-                  propertyTenantIds: propertyTenantIds.length ? propertyTenantIds : null,
-                  scopeName,
-                },
-                userLatitude && userLongitude ? { latitude: userLatitude, longitude: userLongitude } : null,
-              );
-            } catch (toolErr) {
-              console.error(`[chat] Tool "${toolCall.name}" execution failed:`, toolErr instanceof Error ? toolErr.stack : toolErr);
-              result = { success: false, error: `Tool ${toolCall.name} failed: ${toolErr instanceof Error ? toolErr.message : 'Unknown error'}` };
-            }
-
-            console.log(`[chat] ⏱ Tool "${toolCall.name}" executed in ${Date.now() - tTool}ms (success: ${result.success})`);
-
-            // Every free time of the day stays on the server for the card; the model reads one page.
-            const { _slots: daySlots, _debug: _unused, ...forModel } = result as typeof result & { _slots?: FreeSlot[]; _debug?: unknown };
-            void _unused;
-            if (toolCall.name === 'check_availability' && result.success && Array.isArray(daySlots)) {
-              const day = String((result.data as { date?: string } | undefined)?.date ?? '');
-              if (day !== turnSlotsDate) { turnSlots = []; turnSlotsDate = day; }
-              turnSlots = [...turnSlots, ...daySlots];
-              const staffIds = [...new Set(turnSlots.map((slot) => slot.staff_id).filter((id): id is string => !!id))];
-              const pictures = new Map<string, string | null>();
-              if (staffIds.length > 0) {
-                const { data: staffRows } = await supabase.from('staff').select('id, image_url').in('id', staffIds);
-                for (const row of (staffRows ?? []) as { id: string; image_url: string | null }[]) pictures.set(row.id, row.image_url);
-              }
-              turnSlotsCard = slotsCard(turnSlots, pictures);
-            }
-
-            toolResults.push({
-              tool_use_id: toolCall.id,
-              content: JSON.stringify(forModel),
-            });
-
-            // Stream structured tool data to the client so it can render
-            // cards deterministically without relying on the AI's formatting.
-            if (toolCall.name === 'find_businesses' && result && typeof result === 'object' && 'success' in result && (result as { success: boolean }).success) {
-              const fbResult = result as { data?: { businesses?: unknown[] } };
-              if (fbResult.data?.businesses) {
-                controller.enqueue(
-                  encoder.encode(
-                    `data: ${JSON.stringify({ type: 'tool_data', tool: 'find_businesses', data: fbResult.data })}\n\n`,
-                  ),
-                );
-              }
-            }
-
-            // Stream debug info for get_staff and check_availability
-            if ((toolCall.name === 'get_staff' || toolCall.name === 'check_availability') && result && typeof result === 'object' && '_debug' in result) {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ type: 'debug', tool: toolCall.name, debug: (result as { _debug: unknown })._debug })}\n\n`,
-                ),
-              );
-            }
-          }
+          for (const toolCall of toolCallsList) toolResults.push(await runTool(toolCall));
 
           // Save the assistant message with tool calls and results
           const savedToolCalls = toolCallsList.map((tc) => ({
