@@ -13,6 +13,8 @@ interface ToolResult {
   data?: unknown;
   error?: string;
   _debug?: unknown;
+  /** Every free time of the day, for the card the server draws. Not sent to the model. */
+  _slots?: unknown;
 }
 
 // ── Timezone helpers ────────────────────────────────────────────────────────
@@ -1542,7 +1544,7 @@ export async function handleCheckAvailability(
     const special = ((specialRows ?? []) as { is_day_off: boolean | null; start_time: string | null; end_time: string | null }[])[0] ?? null;
     const t = tableTimesForDate({ date, timesheet: svc.timesheet ?? null, special, durationMinutes: svc.duration_minutes, timezone: tz });
     if (t.closed) return { success: true, data: { date, booking_mode: 'table', available_slots: [], message: 'The venue is closed on that day. Offer another day.' } };
-    return { success: true, data: { date, booking_mode: 'table', service_duration_minutes: svc.duration_minutes, open_hours: t.open, available_slots: t.slots.slice(offset, offset + 12), total_slots: t.slots.length, message: 'Reservation times within open hours. The venue confirms the request; overlapping requests are allowed.' } };
+    return { success: true, data: { date, booking_mode: 'table', service_duration_minutes: svc.duration_minutes, open_hours: t.open, available_slots: t.slots.slice(offset, offset + 12), total_slots: t.slots.length, message: 'Reservation times within open hours. The venue confirms the request; overlapping requests are allowed.' }, _slots: t.slots.slice(offset, offset + 12) };
   }
   const bufferBefore = svc.buffer_time_before ?? 0;
   const bufferAfter = svc.buffer_time_after ?? 0;
@@ -1835,6 +1837,7 @@ export async function handleCheckAvailability(
       _debug_availability: debugInfo,
     },
     _debug: debugInfo,
+    _slots: slots,
   };
 }
 
