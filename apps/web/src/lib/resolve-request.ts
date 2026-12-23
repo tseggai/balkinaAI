@@ -57,6 +57,7 @@ function phraseAt(list: string[], phrase: string[]): number {
 // A message about something other than making a booking is left to the chat model.
 const NOT_A_BOOKING = /\b(cancel|cancell?ed|cancell?ing|reschedul\w*|refund\w*|complain\w*|reviews?|how much|price|prices|cost|costs|what time|opening|open(?:ing)? hours|hours|closed?|where|address|directions?|phone|number|my booking|my appointment|my reservation|otkaz\w*|pomjer\w*|pomer\w*|koliko|cijena|cena|gdje|gde|adresa)\b/i;
 
+const TABLE_WORDS = new Set(['table', 'tables', 'sto', 'stol', 'rezervacija', 'rezervaciju']);
 const SERVICE_FILLER = new Set(['a', 'an', 'the', 'and', 'of', 'for', 'with', 'at', 'in', 'on', 'to', 'i', 'u', 'za', 'sa']);
 
 // ── Day ─────────────────────────────────────────────────────────────────────
@@ -298,7 +299,13 @@ export async function resolveRequest(supabase: AdminClient, message: string, opt
     supabase.from('tenant_locations').select('id, latitude, longitude, currency, timezone').eq('tenant_id', tenant.id),
   ]);
   const rest = [...list.slice(0, found.at), ...list.slice(found.at + found.length)];
-  const service = matchService(rest, (serviceRows ?? []) as ServiceRow[], words(tenant.name));
+  const offered = (serviceRows ?? []) as ServiceRow[];
+  let service = matchService(rest, offered, words(tenant.name));
+  if (!service && rest.some((w) => TABLE_WORDS.has(w))) {
+    // "A table for two at Lotta Cafe": the venue's one table service, whatever it is called.
+    const tables = offered.filter((s) => s.service_type === 'table');
+    if (tables.length === 1) service = tables[0]!;
+  }
   if (!service) return null;
 
   // Where: the service's own locations when it is tied to some, the nearest to the customer first.
