@@ -32,6 +32,26 @@ const HINT =
   'A booking request spoken to the Balkina app, in Montenegrin, Serbian or English. ' +
   'Places: Porto Montenegro, Portonovi, Luštica Bay, Tivat, Budva, Kotor, Herceg Novi, Podgorica, Beograd.';
 
+const letters = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const HINT_SENTENCES = HINT.split(/(?<=\.)\s+/).map((part) => letters(part)).filter(Boolean);
+const HINT_WORDS = new Set(letters(HINT).split(' '));
+
+/**
+ * On silence or unclear audio the model can hand the hint back as if it had been spoken ("A booking
+ * request spoken to the Balkina app…"). Returns the text without that echo: empty when the hint is
+ * all there was.
+ */
+function withoutHint(text: string): string {
+  const plain = letters(text);
+  if (!plain) return '';
+  // A sentence of the hint (the first one may lose its article), or most of the words being the hint's.
+  const echoes = HINT_SENTENCES.some((sentence) => plain.includes(sentence) || plain.includes(sentence.replace(/^a /, '')));
+  const words = plain.split(' ');
+  const fromHint = words.filter((w) => HINT_WORDS.has(w)).length;
+  if (echoes || (words.length >= 6 && fromHint / words.length >= 0.8)) return '';
+  return text;
+}
+
 const json = (body: Record<string, unknown>, status = 200) => NextResponse.json(body, { status, headers: CORS_HEADERS });
 
 export async function OPTIONS() {
@@ -69,7 +89,7 @@ export async function POST(request: Request) {
       prompt: HINT,
     });
     await admin.from('voice_usage').insert({ user_id: user.id, bytes: file.size });
-    const text = (result.text ?? '').trim();
+    const text = withoutHint((result.text ?? '').trim());
     if (!text) return json({ error: "I didn't catch that. Please try again." }, 422);
     return json({ text });
   } catch (err) {

@@ -6,11 +6,11 @@ const BRAND_BLUE = '#6B7FC4';
 /* eslint-disable @typescript-eslint/no-var-requires */
 const logoIcon = require('../assets/logo.png');
 
-export default function BalkinaLogo({ size = 'large' }: { size?: 'small' | 'large' }) {
-  const iconSize = size === 'large' ? 52 : 24;
-  const textSize = size === 'large' ? 22 : 13;
-  const letterSpacing = size === 'large' ? 6 : 3;
-  const gap = size === 'large' ? 10 : 4;
+export default function BalkinaLogo({ size = 'large' }: { size?: 'small' | 'medium' | 'large' }) {
+  const iconSize = size === 'large' ? 52 : size === 'medium' ? 40 : 24;
+  const textSize = size === 'large' ? 22 : size === 'medium' ? 18 : 13;
+  const letterSpacing = size === 'large' ? 6 : size === 'medium' ? 5 : 3;
+  const gap = size === 'large' ? 10 : size === 'medium' ? 7 : 4;
 
   return (
     <View style={styles.container}>

@@ -141,9 +141,9 @@ export default function AppTabsLayout() {
               backgroundColor: '#fff',
               borderTopColor: '#e5e7eb',
               borderTopWidth: 1,
-              paddingBottom: 10,
+              paddingBottom: 20,
               paddingTop: 5,
-              height: 70,
+              height: 80,
             },
         tabBarLabelStyle: {
           fontSize: 12,

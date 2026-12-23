@@ -23,11 +23,11 @@ interface Props {
 
 const CARD_COLORS = ['#6B7FC4', '#4F9D8E', '#C4826B', '#8A6BC4', '#5B8FC4', '#C46B9A'];
 const GAP = 10;
-const BIG_H = 148;
-const SMALL_H = 116;
+const BIG_H = 152;
+const SMALL_H = 124;
 const DETAIL_H = 17;
 /** The focused card takes this share of the row; the others are smaller and the next one is cut by the edge. */
-const BIG_SHARE = 0.6;
+const BIG_SHARE = 0.8;
 const SMALL_SHARE = 0.46;
 
 /** One word per category, so three fit on a card. */
@@ -44,7 +44,7 @@ const offerText = (p: NearbyPlace): string => (p.categories ?? []).slice(0, 3).m
 
 /**
  * The row of place cards on the home screen. The card in focus is the big one and the others sit
- * smaller to its right; scrolling moves the focus, and the card that takes it grows while the one
+ * smaller to its right (the big one takes four fifths of the row); scrolling moves the focus, and the card that takes it grows while the one
  * that loses it shrinks. Size means "in focus": the place the user is standing in carries a
  * "You're here" badge instead, and starts in focus. One place fills the row. Renders nothing when
  * no place is published nearby.
@@ -137,10 +137,10 @@ export default function PlaceStrip({ places, onSelect }: Props) {
 const SHADOW = { textShadowColor: 'rgba(0,0,0,0.8)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 5 } as const;
 
 const styles = StyleSheet.create({
-  wrap: { width: '100%', marginBottom: 22 },
+  wrap: { width: '100%', marginBottom: 28 },
   title: { fontSize: 13, fontWeight: '600', color: '#6b7280', marginBottom: 8 },
   row: { gap: GAP, alignItems: 'center' },
-  card: { borderRadius: 18, overflow: 'hidden' },
+  card: { borderRadius: 9, overflow: 'hidden' },
   press: { flex: 1, justifyContent: 'flex-end', padding: 12 },
   shade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.26)' },
   shadeLow: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '62%', backgroundColor: 'rgba(0,0,0,0.2)' },
