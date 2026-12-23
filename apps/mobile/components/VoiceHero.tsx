@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import Skeleton from './Skeleton';
 
 const BALKINA = '#6B7FC4';
 
@@ -10,6 +11,8 @@ interface Props {
   /** The line under the microphone ("Tap and say what you need", or "Tap to re-record"). */
   lead: string;
   examples: string[];
+  /** The examples are still on their way: hold the button's space. */
+  loading?: boolean;
   disabled?: boolean;
   /** Put on the microphone, so the voice overlay can cover it exactly. */
   micRef?: React.RefObject<View | null>;
@@ -24,7 +27,7 @@ interface Props {
  * example request as a light button that changes every few seconds, and a quiet way into the
  * categories. The examples are real: each names a business nearby and one of its services.
  */
-export default function VoiceHero({ canSpeak, lead, examples, disabled, micRef, onMic, onExample, onBrowse }: Props) {
+export default function VoiceHero({ canSpeak, lead, examples, loading, disabled, micRef, onMic, onExample, onBrowse }: Props) {
   const [index, setIndex] = useState(0);
   const fade = useRef(new Animated.Value(1)).current;
   const key = examples.join('|');
@@ -62,6 +65,8 @@ export default function VoiceHero({ canSpeak, lead, examples, disabled, micRef, 
             <Text style={styles.exampleText} numberOfLines={2}>{example}</Text>
           </TouchableOpacity>
         </Animated.View>
+      ) : loading ? (
+        <View style={styles.exampleSlot}><Skeleton style={styles.examplePlaceholder} /></View>
       ) : null}
       <TouchableOpacity style={styles.browse} onPress={onBrowse} activeOpacity={0.7} hitSlop={8} accessibilityRole="button">
         <Text style={styles.browseText}>Browse categories</Text>
@@ -80,6 +85,7 @@ const styles = StyleSheet.create({
   // Two lines of room, so a long example does not move what is below it.
   exampleSlot: { marginTop: 16, minHeight: 56, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
   example: { maxWidth: '100%', backgroundColor: '#F4F6FC', borderWidth: 1, borderColor: '#E3E8F6', borderRadius: 20, paddingHorizontal: 18, paddingVertical: 9 },
+  examplePlaceholder: { width: '72%', height: 38, borderRadius: 20 },
   exampleText: { fontSize: 14, lineHeight: 19, fontWeight: '500', color: '#4b5563', textAlign: 'center' },
   browse: { flexDirection: 'row', alignItems: 'center', gap: 2, marginTop: 14, paddingVertical: 6 },
   browseText: { fontSize: 14, fontWeight: '600', color: BALKINA },

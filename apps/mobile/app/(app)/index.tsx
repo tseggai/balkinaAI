@@ -37,6 +37,8 @@ import PlaceSection from '@/components/PlaceSection';
 import VoiceHero from '@/components/VoiceHero';
 import VoiceOverlay from '@/components/VoiceOverlay';
 import CategoryOverlay from '@/components/CategoryOverlay';
+import { recoverReply } from '@/lib/chatRecovery';
+import { loadHome, saveHome } from '@/lib/homeCache';
 import { loadAudio } from '@/lib/voice';
 import { LANDING_FIELD, type Frame } from '@/lib/landingField';
 import PropertyBusinessPage, { BusinessSummary } from '@/components/PropertyBusinessPage';
@@ -1516,6 +1518,11 @@ export default function ChatScreen() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   // Example requests from the server: each names a real business nearby and one of its services.
   const [examples, setExamples] = useState<string[]>([]);
+  // The home screen's places and examples arrive after the first paint. Until they do (or the copy
+  // kept from the last launch is read) placeholders hold their space, so nothing jumps into place.
+  const [homeReady, setHomeReady] = useState(false);
+  const [locationSettled, setLocationSettled] = useState(false);
+  const homeFresh = useRef(false);
   const [voiceFrames, setVoiceFrames] = useState<{ mic: Frame | null; field: Frame | null }>({ mic: null, field: null });
   // The last text that came from the microphone: while the chat field still holds it, the mic re-records.
   const [heard, setHeard] = useState('');
@@ -1581,8 +1588,23 @@ export default function ChatScreen() {
   }, [propertySlug]);
 
   // Places near the user for the home strip. White-label builds have their own storefront and skip this.
+  // First what the last launch showed, so the screen is whole from the first frame.
   useEffect(() => {
     if (propertySlug) return;
+    let cancelled = false;
+    void loadHome().then((kept) => {
+      if (cancelled || !kept || homeFresh.current) return;
+      setPlaces(kept.places);
+      setExamples(kept.examples);
+      setHomeReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [propertySlug]);
+
+  // Then the live list, once the position is known (or known to be unavailable): asking before
+  // that would draw every place first and re-draw the nearby ones a moment later.
+  useEffect(() => {
+    if (propertySlug || !locationSettled) return;
     let cancelled = false;
     (async () => {
       try {
@@ -1590,11 +1612,18 @@ export default function ChatScreen() {
         const res = await fetch(`${API_BASE}/api/places${q}`);
         if (!res.ok) return;
         const data = (await res.json()) as { places?: NearbyPlace[]; examples?: string[] };
-        if (!cancelled) { setPlaces(data.places ?? []); setExamples(data.examples ?? []); }
-      } catch { /* the home screen works without the strip */ }
+        if (cancelled) return;
+        const fresh = { places: data.places ?? [], examples: data.examples ?? [] };
+        homeFresh.current = true;
+        setPlaces(fresh.places);
+        setExamples(fresh.examples);
+        saveHome(fresh);
+      } catch { /* the home screen works without the strip */ } finally {
+        if (!cancelled) setHomeReady(true);
+      }
     })();
     return () => { cancelled = true; };
-  }, [propertySlug, userCoords?.latitude, userCoords?.longitude]);
+  }, [propertySlug, locationSettled, userCoords?.latitude, userCoords?.longitude]);
 
   // Live-refresh campaigns when the property owner creates/edits one — no app reload.
   useEffect(() => {
@@ -1633,14 +1662,25 @@ export default function ChatScreen() {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status === 'granted') {
+          // The last known position is there at once; the fresh fix can take seconds.
+          const last = await Location.getLastKnownPositionAsync().catch(() => null);
+          if (last) {
+            setUserCoords({ latitude: last.coords.latitude, longitude: last.coords.longitude });
+            setLocationSettled(true);
+          }
           const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
           setUserCoords({ latitude: loc.coords.latitude, longitude: loc.coords.longitude });
         }
       } catch {
         // Location not available
+      } finally {
+        setLocationSettled(true);
       }
     };
     fetchLocation();
+    // Never hold the home screen for a slow position fix.
+    const settle = setTimeout(() => setLocationSettled(true), 4000);
+    return () => clearTimeout(settle);
   }, []);
 
   // Property membership (resident flag) for the account drawer badge.
@@ -2603,6 +2643,12 @@ export default function ChatScreen() {
         console.log('[chat] sending to:', `${API_BASE}/api/chat`);
         console.log('[chat] userCoords:', userCoords);
 
+        const sentAt = Date.now();
+        let fullText = '';
+        // Set when the server says the answer is complete. A stream that stops before that was cut
+        // (the app went to the background, the network dropped), and the answer is fetched afterwards.
+        let ended = false;
+        try {
         const res = await fetch(`${API_BASE}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2624,8 +2670,6 @@ export default function ChatScreen() {
           return;
         }
 
-        let fullText = '';
-
         // Parse SSE lines from response text
         const parseSSELines = (raw: string) => {
           const lines = raw.split('\n');
@@ -2641,7 +2685,10 @@ export default function ChatScreen() {
                 pendingToolData.current = { tool: event.tool ?? '', data: event.data ?? {} };
               } else if (event.type === 'debug') {
                 console.log(`[DEBUG ${event.tool}]`, JSON.stringify((event as { debug?: unknown }).debug, null, 2));
+              } else if (event.type === 'done') {
+                ended = true;
               } else if (event.type === 'error' && event.content) {
+                ended = true;
                 fullText = `Sorry, something went wrong: ${event.content}`;
               }
             } catch {
@@ -2677,7 +2724,10 @@ export default function ChatScreen() {
                   pendingToolData.current = { tool: event.tool ?? '', data: event.data ?? {} };
                 } else if (event.type === 'debug') {
                   console.log(`[DEBUG ${event.tool}]`, JSON.stringify((event as { debug?: unknown }).debug, null, 2));
+                } else if (event.type === 'done') {
+                  ended = true;
                 } else if (event.type === 'error' && event.content) {
+                  ended = true;
                   fullText = `Sorry, something went wrong: ${event.content}`;
                 }
               } catch {
@@ -2699,6 +2749,35 @@ export default function ChatScreen() {
           // Fallback for environments without ReadableStream (React Native)
           const respText = await res.text();
           parseSSELines(respText);
+        }
+        if (!ended) throw new Error('The answer was cut off');
+        } catch {
+          // The connection was lost, most often because the app left the foreground. The server
+          // finishes the answer regardless, so wait for the app to be active and pick it up.
+          setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: '', isStreaming: true } : m)));
+          const recovered = await recoverReply({ apiBase: API_BASE, sessionId, message: trimmed, sentAt });
+          if (recovered.status !== 'done') {
+            const notSent = recovered.status === 'not_received';
+            // An unsent message goes back into the box, so one tap sends it again.
+            if (notSent) setInput((current) => current || displayText);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: notSent
+                        ? "That message didn't go through. It's back in the box below: tap send to try again."
+                        : 'I lost the connection before my answer reached you. Please send your message once more.',
+                      isStreaming: false,
+                    }
+                  : m,
+              ),
+            );
+            setIsLoading(false);
+            return;
+          }
+          fullText = recovered.text;
+          pendingToolData.current = recovered.toolData;
         }
 
         setMessages((prev) =>
@@ -3161,11 +3240,12 @@ export default function ChatScreen() {
                   <BalkinaLogo size="medium" />
                   <Text style={landingStyles.headline}>Book in 30 seconds</Text>
                 </View>
-                <PlaceStrip places={places} onSelect={setActivePlace} />
+                <PlaceStrip places={places} loading={!homeReady} onSelect={setActivePlace} />
                 <VoiceHero
                   canSpeak={canSpeak}
                   lead={!canSpeak ? 'Ask for what you need' : rerecord ? 'Tap to re-record' : 'Tap and say what you need'}
                   examples={examples}
+                  loading={!homeReady}
                   disabled={isLoading}
                   micRef={micRef}
                   onMic={openVoice}

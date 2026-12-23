@@ -300,6 +300,49 @@ function scopedWordMatch(a: string, b: string): boolean {
   return (a.length >= 4 && b.startsWith(a)) || (b.length >= 4 && a.startsWith(b));
 }
 
+/** One letter added, dropped or changed: "barbar" for "barber". Only for words long enough to be unambiguous. */
+function oneLetterApart(a: string, b: string): boolean {
+  if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  const [x, y] = a.length >= b.length ? [a, b] : [b, a];
+  return x.slice(i + 1) === y.slice(x.length === y.length ? i + 1 : i);
+}
+
+/** A word of a name the customer said against a word of a real name: "daniel" for "dan", "barbar" for "barber". */
+function nameWordMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return (short.length >= 3 && long.startsWith(short)) || oneLetterApart(a, b);
+}
+
+/**
+ * Businesses whose name is close to what the customer said, for "did you mean": every word of the
+ * query that is not filler is compared with the words of each name. Best first, at most three.
+ */
+async function similarlyNamed(supabase: AdminClient, query: string): Promise<{ id: string; name: string; category: string | null }[]> {
+  const wanted = scopedWords(query).filter((w) => w.length >= 3 && !SCOPED_STOP_WORDS.has(w));
+  if (wanted.length === 0) return [];
+  const { data } = await supabase
+    .from('tenants')
+    .select('id, name, categories!category_id(name)')
+    .eq('status', 'active')
+    .not('user_id', 'is', null)
+    .limit(3000);
+  type T = { id: string; name: string; categories: { name: string } | { name: string }[] | null };
+  return ((data ?? []) as unknown as T[])
+    .map((t) => {
+      const words = scopedWords(t.name);
+      const hits = wanted.filter((w) => words.some((n) => nameWordMatch(w, n))).length;
+      return { t, hits, share: hits / Math.max(wanted.length, 1) };
+    })
+    // One shared word is enough for a one-word query; a longer one needs most of its words.
+    .filter((x) => x.hits > 0 && x.share >= 0.5)
+    .sort((a, b) => b.hits - a.hits || a.t.name.length - b.t.name.length)
+    .slice(0, 3)
+    .map(({ t }) => ({ id: t.id, name: t.name, category: Array.isArray(t.categories) ? t.categories[0]?.name ?? null : t.categories?.name ?? null }));
+}
+
 /** Words that say nothing about which business is wanted ("show me everything available here"). */
 const SCOPED_STOP_WORDS = new Set(scopedWords(
   'a an the for and or near nearby me my in at to of with on is are there here any some all every everything anything something '
@@ -1076,6 +1119,31 @@ async function handleFindBusinessesInner(
       }
     }
     console.log('[find_businesses] query path: after category-priority filter:', tenantMap.size, 'tenants');
+  }
+
+  // Nothing is called this and nothing offers it. The usual cause is a business name said slightly
+  // wrong ("Daniel Barber" for "Dan the Barber"), and the model used to answer "no haircut providers
+  // in your area", which is false: the service was never searched. Say what was not found, and
+  // offer the names that come close.
+  if (tenantMap.size === 0) {
+    const didYouMean = await similarlyNamed(supabase, query);
+    const names = didYouMean.map((b) => `"${b.name}"`).join(', ');
+    console.log('[find_businesses] nothing matches', JSON.stringify(query), '· did you mean:', names || 'none');
+    return {
+      success: true,
+      data: {
+        businesses: [], total_count: 0, offset: 0, limit, has_more: false, matching_services: [],
+        no_match: true,
+        searched_for: query,
+        did_you_mean: didYouMean,
+        note: `Nothing is called "${query}" and no service or category matches it. `
+          + `If the customer named a business, say exactly that you did not find a business called "${query}". NEVER say there are no providers of the service they want: that was not searched. `
+          + (didYouMean.length > 0
+            ? `Ask "Did you mean ${didYouMean.map((b) => b.name).join(' or ')}?" and add one button per name: ${didYouMean.map((b) => `[[button:${b.name}]]`).join(' ')}. When the customer picks one, carry on with what they asked for (service, day, time) at that business. `
+            : '')
+          + 'If they also named a service, add a button to see who offers it nearby, e.g. [[button:Show haircuts nearby]], and search by service_type only when they tap it.',
+      },
+    };
   }
 
   let businesses: { id: string; name: string; image_url?: string; category?: string | null; business_category?: string | null; avg_rating?: number; review_count?: number; business_type?: string | null; distance_km?: number; distance_mi?: number; estimated_drive_minutes?: number; matched_services?: string[]; all_services?: ServiceRow[]; locations?: { name: string; address: string; latitude: number | null; longitude: number | null }[] }[] = Array.from(tenantMap.values()).map((t) => ({

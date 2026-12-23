@@ -85,6 +85,9 @@ const ChunkedSecureStoreAdapter = {
   },
 };
 
+/** The same chunked device storage, for small things the app wants to remember between launches. */
+export const deviceStore = ChunkedSecureStoreAdapter;
+
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
 
