@@ -185,6 +185,8 @@ export interface ChatMessage {
   content: string;
   type?: 'text' | 'businesses' | 'booking_confirmation';
   isStreaming?: boolean;
+  /** While the answer is on its way: what the assistant is doing ("Checking the times…"). */
+  status?: string;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -292,26 +294,55 @@ export function tryParseConfirmedText(text: string): ConfirmedCardData | null {
 
 // ── Parse [[CARD:...]] blocks from message content ─────────────────────────
 
+/** Index just past the JSON value that starts at `from` (-1 when it never closes). */
+function jsonEnd(text: string, from: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') {
+      depth--;
+      if (depth <= 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
 export function parseCardBlocks(content: string): ParsedSegment[] {
   const segments: ParsedSegment[] = [];
-  // Match [[CARD:{...}]] — use } followed by ]] to avoid cutting at ]] inside JSON arrays
-  const regex = /\[\[CARD:(\{[\s\S]*?\})\]\]/g;
+  // A card is [[CARD:{...}]]. The JSON is read by its own brackets, so a "]]" inside it, or a stray
+  // bracket the model added after it, does not cut it short. A card that cannot be read is left
+  // out: raw JSON is never shown to the customer.
+  const OPEN = '[[CARD:';
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(content)) !== null) {
-    if (match.index > lastIndex) {
-      const textBefore = content.slice(lastIndex, match.index).trim();
-      if (textBefore) segments.push({ kind: 'text', text: textBefore });
+  for (;;) {
+    const start = content.indexOf(OPEN, lastIndex);
+    if (start < 0) break;
+    const textBefore = content.slice(lastIndex, start).trim();
+    if (textBefore) segments.push({ kind: 'text', text: textBefore });
+    const brace = content.indexOf('{', start);
+    const end = brace >= 0 ? jsonEnd(content, brace) : -1;
+    if (end < 0) {
+      lastIndex = content.length;
+      break;
     }
     try {
-      const cardData = JSON.parse(match[1]!) as CardData;
-      segments.push({ kind: 'card', card: cardData });
+      segments.push({ kind: 'card', card: JSON.parse(content.slice(brace, end)) as CardData });
     } catch {
-      // Malformed JSON — render as text
-      segments.push({ kind: 'text', text: match[0] });
+      // unreadable: skip it
     }
-    lastIndex = match.index + match[0].length;
+    let stop = end;
+    while (stop < content.length && (content[stop] === ']' || content[stop] === '}')) stop++;
+    lastIndex = stop;
   }
 
   if (lastIndex < content.length) {

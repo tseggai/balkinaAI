@@ -48,6 +48,7 @@ import { memberTypeLabel, isResidentType } from '@balkina/shared';
 import { Campaign } from '@/components/PropertyCampaignDetail';
 import { BootSplash } from '@/lib/bootSplash';
 import { BookingState, INITIAL_BOOKING_STATE } from '@/lib/chatTypes';
+import { progressLabel, resolveBooking, worthResolving, type ResolvedBooking } from '@/lib/resolveBooking';
 
 /** Hospitality: tables and events are reservations, not staff appointments. */
 const isReservationType = (t?: string | null): boolean => t === 'table' || t === 'event';
@@ -1316,7 +1317,10 @@ const MessageBubble = React.memo(function MessageBubble({
       {message.isStreaming ? (
         <View style={[bubbleStyles.bubble, bubbleStyles.bubbleAssistant, { maxWidth: '88%' }]}>
           {!message.content ? (
-            <TypingIndicator />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <TypingIndicator />
+              {message.status ? <Text style={{ fontSize: 14, color: '#6b7280' }}>{message.status}</Text> : null}
+            </View>
           ) : (
             <Text style={[bubbleStyles.text, bubbleStyles.textAssistant]}>{cleaned}</Text>
           )}
@@ -1464,6 +1468,8 @@ export default function ChatScreen() {
   const [galleryModal, setGalleryModal] = useState<{ photos: GalleryPhoto[]; initialIndex: number } | null>(null);
   // Track recently displayed service cards so we can match taps to IDs
   const lastDisplayedServices = useRef<{ id: string; name: string; price: number; duration_minutes: number; deposit_enabled: boolean; deposit_amount?: number; deposit_type?: 'fixed' | 'percentage'; pricing_type?: string; service_type?: string | null; capacity?: number | null; currency?: string; tenantId?: string; tenantName?: string; locationId?: string }[]>([]);
+  // The day a typed or spoken request named, kept while a reservation first asks for the guest count.
+  const presetDate = useRef<string | null>(null);
   // Stores structured tool data from SSE for deterministic rendering
   const pendingToolData = useRef<{ tool: string; data: Record<string, unknown> } | null>(null);
   // Stores last booking options so we can look up package/extras prices
@@ -1907,7 +1913,7 @@ export default function ChatScreen() {
   }, [userId, addAssistantMessage]);
 
   // Fetch staff + availability from direct API
-  const fetchStaffAvailability = useCallback(async (tenantId: string, serviceId: string, date: string, locationId?: string | null) => {
+  const fetchStaffAvailability = useCallback(async (tenantId: string, serviceId: string, date: string, locationId?: string | null, opts?: { lead?: string; preferredTime?: string | null }) => {
     setIsLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/booking/staff-availability`, {
@@ -1973,7 +1979,15 @@ export default function ChatScreen() {
       const intro = data.booking_mode === 'table'
         ? `Here are the reservation times${data.open_hours ? ` (open ${formatOpenHour(data.open_hours.start)} – ${formatOpenHour(data.open_hours.end)})` : ''}. The venue confirms your request`
         : staffSelEnabled ? 'Here are the available staff and time slots' : 'Here are the available time slots';
-      addAssistantMessage(`${intro}:\n\n[[CARD:${JSON.stringify(card)}]]`);
+      // A request that named a time ("at 2 tomorrow") is answered about that time first.
+      let about = `${intro}:`;
+      if (opts?.preferredTime) {
+        const wanted = (data.anyone_slots ?? []).find((sl) => sl.time === opts.preferredTime);
+        about = wanted?.available
+          ? `${opts.preferredTime} is free. Tap it below to continue:`
+          : `${opts.preferredTime} is not free. These are the open times:`;
+      }
+      addAssistantMessage(`${opts?.lead ? `${opts.lead}\n` : ''}${about}\n\n[[CARD:${JSON.stringify(card)}]]`);
     } catch {
       addAssistantMessage('Connection error while checking availability. Please try again.');
     }
@@ -2191,6 +2205,7 @@ export default function ChatScreen() {
         });
 
         if (matchedService) {
+          presetDate.current = null;
           removeStaleBookingCards();
           addUserMessage(userText);
           const newState: BookingState = {
@@ -2242,7 +2257,13 @@ export default function ChatScreen() {
           const newState: BookingState = { ...bookingState, partySize: guests };
           setBookingState(newState);
           if (newState.serviceType === 'event') await showEventSeatings(newState);
-          else showDatePicker('When would you like to reserve?');
+          else if (presetDate.current) {
+            const day = presetDate.current;
+            presetDate.current = null;
+            const dated: BookingState = { ...newState, date: day };
+            setBookingState(dated);
+            await fetchStaffAvailability(dated.tenantId!, dated.serviceId!, day, dated.locationId);
+          } else showDatePicker('When would you like to reserve?');
           return true;
         }
       }
@@ -2593,6 +2614,105 @@ export default function ChatScreen() {
     [bookingState, addUserMessage, addAssistantMessage, removeStaleBookingCards, fetchStaffAvailability, fetchBookingOptions, showSummaryCard, showDatePicker, showPartySizePicker, showEventSeatings, userId, customerName, customerPhone, customerEmail],
   );
 
+  // ── A complete request, recognised without the chat model ────────────────
+  // "Sunset charter at Lxry42 this Friday" names the business, the service and the day. The server
+  // finds them with a few lookups (lib/resolveBooking), and the booking continues in the app's own
+  // flow: the same steps as tapping the service and the day, each answered in about a second.
+  const startResolvedBooking = useCallback(async (found: ResolvedBooking) => {
+    const { business, service } = found;
+    presetDate.current = null;
+    removeStaleBookingCards();
+    lastDisplayedServices.current = [{
+      id: service.id, name: service.name, price: service.price, duration_minutes: service.duration_minutes,
+      deposit_enabled: service.deposit_enabled, deposit_amount: service.deposit_amount ?? undefined, deposit_type: service.deposit_type ?? undefined,
+      pricing_type: service.pricing_type, service_type: service.service_type, capacity: service.capacity,
+      currency: business.currency, tenantId: business.id, tenantName: business.name, locationId: business.closest_location_id ?? undefined,
+    }];
+    const state: BookingState = {
+      ...INITIAL_BOOKING_STATE,
+      tenantId: business.id,
+      tenantName: business.name,
+      locationId: business.closest_location_id,
+      serviceId: service.id,
+      serviceName: service.name,
+      servicePrice: service.price,
+      serviceDuration: service.duration_minutes,
+      depositEnabled: service.deposit_enabled,
+      depositAmount: service.deposit_amount,
+      depositType: service.deposit_type,
+      pricingType: service.pricing_type || 'per_service',
+      currency: business.currency || 'USD',
+      serviceType: service.service_type || 'standard',
+      capacity: service.capacity,
+      partySize: null,
+    };
+    // Say what was understood, so a wrong guess is visible at once.
+    const what = `**${service.name}** at ${business.name}`;
+
+    if (isReservationType(state.serviceType)) {
+      if (!found.party_size) {
+        if (state.serviceType === 'table') presetDate.current = found.date;
+        setBookingState(state);
+        showPartySizePicker(state);
+        return;
+      }
+      const guests = `${found.party_size} ${found.party_size === 1 ? 'guest' : 'guests'}`;
+      const seated: BookingState = { ...state, partySize: found.party_size };
+      if (state.serviceType === 'event') {
+        setBookingState(seated);
+        await showEventSeatings(seated);
+        return;
+      }
+      if (!found.date) {
+        setBookingState(seated);
+        showDatePicker(`${what} for ${guests}. When would you like to reserve?`);
+        return;
+      }
+      setBookingState({ ...seated, date: found.date });
+      await fetchStaffAvailability(business.id, service.id, found.date, state.locationId, { lead: `${what} · ${formatHumanDate(found.date)} · ${guests}`, preferredTime: found.time_label });
+      return;
+    }
+
+    if (!found.date) {
+      setBookingState(state);
+      showDatePicker(`${what}. When would you like your appointment?`);
+      return;
+    }
+    const dated: BookingState = { ...state, date: found.date };
+    setBookingState(dated);
+    const lead = `${what} · ${formatHumanDate(found.date)}`;
+
+    // Booked by the day or the week: no time to pick, only whether the day is free.
+    if (dated.pricingType === 'per_day' || dated.pricingType === 'per_week') {
+      setIsLoading(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/booking/staff-availability`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenantId: dated.tenantId, serviceId: dated.serviceId, date: found.date, locationId: dated.locationId ?? undefined, userId }),
+        });
+        const data = (await res.json()) as { anyone_slots?: { available: boolean }[]; message?: string; address?: string | null };
+        if (data.message || !data.anyone_slots?.some((sl) => sl.available)) {
+          setBookingState(state);
+          showDatePicker(`${lead} is not available. ${data.message ?? 'Pick another day:'}`);
+        } else {
+          const label = new Date(`${found.date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+          const full: BookingState = { ...dated, ...(data.address ? { address: data.address } : {}), timeSlot: label, timeSlotIso: new Date(`${found.date}T09:00:00Z`).toISOString() };
+          setBookingState(full);
+          addAssistantMessage(`${lead} is available.`);
+          const shown = await fetchBookingOptions(full.tenantId!, full.serviceId!, full.currency);
+          if (shown === 'skip') showSummaryCard(full);
+        }
+      } catch {
+        addAssistantMessage('Connection error. Please try again.');
+      }
+      setIsLoading(false);
+      return;
+    }
+
+    await fetchStaffAvailability(business.id, service.id, found.date, state.locationId, { lead, preferredTime: found.time_label });
+  }, [userId, removeStaleBookingCards, showPartySizePicker, showEventSeatings, showDatePicker, fetchStaffAvailability, fetchBookingOptions, showSummaryCard, addAssistantMessage]);
+
   const sendMessage = useCallback(
     async (text?: string) => {
       const trimmed = (text ?? input).trim();
@@ -2626,6 +2746,20 @@ export default function ChatScreen() {
 
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
       setIsLoading(true);
+
+      // A request that names the business and the service needs no chat model: start the booking here.
+      if (worthResolving(trimmed)) {
+        const found = await resolveBooking({ apiBase: API_BASE, message: trimmed, coords: userCoords, propertyId: propertyData?.id, placeId: activePlace?.id });
+        if (found) {
+          setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+          try {
+            await startResolvedBooking(found);
+          } finally {
+            setIsLoading(false);
+          }
+          return;
+        }
+      }
 
       try {
         const body: Record<string, string | number> = { message: trimmed, sessionId };
@@ -2720,6 +2854,9 @@ export default function ChatScreen() {
                 if (event.type === 'text') {
                   fullText += event.content ?? '';
                   chunkText = fullText;
+                } else if (event.type === 'tool_call') {
+                  const status = progressLabel(event.name);
+                  setMessages((prev) => prev.map((m) => (m.id === assistantId && !m.content ? { ...m, status } : m)));
                 } else if (event.type === 'tool_data') {
                   pendingToolData.current = { tool: event.tool ?? '', data: event.data ?? {} };
                 } else if (event.type === 'debug') {
@@ -2947,7 +3084,7 @@ export default function ChatScreen() {
 
       setIsLoading(false);
     },
-    [input, isLoading, sessionId, customerName, customerPhone, customerEmail, userId, userCoords, handleClientSideFlow, activePlace],
+    [input, isLoading, sessionId, customerName, customerPhone, customerEmail, userId, userCoords, handleClientSideFlow, activePlace, propertyData, startResolvedBooking],
   );
 
   const handleButtonPress = useCallback(
@@ -3249,7 +3386,7 @@ export default function ChatScreen() {
                   disabled={isLoading}
                   micRef={micRef}
                   onMic={openVoice}
-                  onExample={setInput}
+                  onExample={(text) => { void sendMessage(text); }}
                   onBrowse={() => { Keyboard.dismiss(); setCategoriesOpen(true); }}
                 />
               </>

@@ -10,6 +10,7 @@
  */
 import OpenAI from 'openai';
 import { placeMembers, placeNamedIn, visiblePlaces } from '@/lib/places';
+import { cardFilter, slotButtons, slotsCard, type FreeSlot, type SlotsCard } from '@/lib/chat-cards';
 import { markdownImageFilter, proposesBooking } from '@/lib/chat-text';
 import { getLabels, normalizeBusinessType, memberTypeLabel } from '@balkina/shared';
 import { createAdminClient } from '@/lib/supabase/server';
@@ -351,7 +352,7 @@ Date parsing: "next [day]" = next calendar week, "this [day]" = current week, ba
 
 ## Format Rules
 No numbered lists, no dashes as separators, no pipe characters. Options as cards/buttons only — never text lists. Always end with tappable cards or buttons.
-NEVER list time slots as plain text (e.g. "- 10:00 AM\n- 11:00 AM"). ALWAYS use [[CARD:staff_with_slots]] for time slots. If you cannot render a card, use [[button:10:00 AM]] [[button:11:00 AM]] buttons instead.
+NEVER list time slots as plain text and NEVER write a staff_with_slots card yourself. To show times, write one short sentence and then [[SLOTS]] on a line of its own: the app puts the staff and every free time from check_availability in its place. That marker is all you write for time slots.
 Use [[link:Label|URL]] for links. Never paste raw URLs.
 
 ## Customer Info
@@ -362,9 +363,10 @@ Extract all info from user's message first (service, date, time, staff). Never r
 
 1. get_services → service_cards (include ALL services — never truncate. Map image_url from each service's image_url field)
 2. Ask date → [[button:Today]] [[button:Tomorrow]] [[button:Next Week]] [[button:Pick a Date]]
-3. COMBINED STEP — call get_staff (with location_id) AND check_availability (with location_id) for EACH staff in the SAME tool round. ALWAYS pass location_id to both calls so only staff working at the selected location appear and timezone is correct. Render as ONE staff_with_slots card:
-   [[CARD:{"type":"staff_with_slots","items":[{"id":"staff-uuid","name":"Marcus","image_url":null,"available_slots_count":4,"slots":[{"time":"10:00 AM","iso":"2026-03-13T18:00:00Z"},{"time":"10:30 AM","iso":"2026-03-13T18:30:00Z"}]}],"anyone_slots":[{"time":"10:00 AM","iso":"...","staff_name":"Marcus"},{"time":"11:00 AM","iso":"...","staff_name":"Emily"}]}]]
-   If only 1 staff: still use staff_with_slots but with just that one staff member.
+3. TIMES — call check_availability with service_id, date and location_id (add preferred_time when the customer named a time). Do NOT call get_staff first: check_availability already returns who is free and when. ALWAYS pass location_id so only staff working at the selected location appear and the timezone is correct. Then reply with ONE short sentence that names the service and the date, and [[SLOTS]] on a line of its own. Example:
+   Here are the times for Beard Trim on Friday, December 25:
+   [[SLOTS]]
+   When the customer named a time, say in that sentence whether it is free (requested_time in the result) before the marker.
    User taps a time slot → app sends "[time] with [staff name]".
 4. COMBINED STEP — call get_packages AND get_service_details in the SAME tool round. Render as ONE booking_options card:
    [[CARD:{"type":"booking_options","packages":[{"id":"pkg-uuid","name":"5-Pack","price":100,"sessions_count":5,"customer_owned":false}],"extras":[{"id":"ext-uuid","name":"Hot Towel","price":5,"duration_minutes":5}]}]]
@@ -385,7 +387,7 @@ ${paymentsEnabled
 - Time conflicts: show alternative slots, never just state the conflict.
 - Restaurant bookings: for a table reservation, a ticketed event/special dinner, or a private dining request, always ask how many guests and pass party_size plus the matching booking_type ('table' | 'event' | 'private_dining') to create_booking. These are usually request-based — tell the customer the venue will confirm, and never claim you can't book a table.
 - Events (a service whose service_type='event' in get_services): present it as an experience with its seatings (each has date, time, and seats_left) and the per-guest price. Ask party size, then call create_booking with the event's service_id, the chosen seating's iso as start_time, and party_size. Events are instant-confirm — do NOT call get_staff or check_availability for them and there is no time-slot step. Show total = per-guest price × guests (plus deposit if any) before booking. If a seating's seats_left is less than the party size, say it's sold out and offer another seating.
-- Table reservations (a service whose service_type='table'): ask the date and how many guests (party_size is REQUIRED), then call check_availability with service_id + date (never get_staff) — it returns the open-hour times as available_slots; show them as [[button:...]] time buttons or a staff_with_slots card with ONE item named "Table". Then summary_card → [[button:Request Reservation]] → create_booking with service_id, start_time and party_size. It is always a REQUEST the venue confirms — say it's sent for confirmation (not instantly booked). If the time is outside open hours the tool returns the hours; offer a time within them.
+- Table reservations (a service whose service_type='table'): ask the date and how many guests (party_size is REQUIRED), then call check_availability with service_id + date (never get_staff) — it returns the open-hour times as available_slots; show them with [[SLOTS]] (the app turns it into time buttons). Then summary_card → [[button:Request Reservation]] → create_booking with service_id, start_time and party_size. It is always a REQUEST the venue confirms — say it's sent for confirmation (not instantly booked). If the time is outside open hours the tool returns the hours; offer a time within them.
 - Reschedule: use reschedule_appointment (never cancel+rebook). Confirm which appointment. "push/move/change it" = last discussed appointment only.
 - Directions: call get_directions, show distance + [[link:Get Directions|url]]. Don't rebook.
 - Appointments: use get_booking_details to list, cancel_appointment to cancel, reschedule_appointment to move. Fetch list first, never ask for ID.
@@ -396,6 +398,9 @@ ${paymentsEnabled
 `;
 }
 
+// The text above "## This Request" is identical for every customer and every minute, so the model
+// provider caches it between requests (a shorter wait before each round). Keep what changes per
+// request (time, customer, location, history) in that last section.
 function buildDiscoverySystemPrompt(
   customerName: string | null,
   customerPhone: string | null,
@@ -438,22 +443,20 @@ Card types and fields:
 COMBINED CARDS: The app renders business_with_services as business cards (horizontally scrollable) with service chips below the selected business. staff_with_slots shows staff avatars with time slot chips below. booking_options renders package chips + extras grid together. This reduces user taps and API calls.
 
 ## Date & Time
-NOW: ${currentDate}
-${dateInfo ? `TODAY: ${dateInfo.todayISO} | TOMORROW: ${dateInfo.tomorrowISO} | NEXT WEEK: ${dateInfo.nextWeekMondayISO} to ${dateInfo.nextWeekSundayISO} | HOUR (PST): ${dateInfo.currentHourPST}
-"tomorrow" → ${dateInfo.tomorrowISO}, "today" → ${dateInfo.todayISO}. Always pass YYYY-MM-DD to tools.
-Hide [[button:Today]] if PST hour ≥ 17. Format next-week buttons as: [[button:Mon Mar 16]]` : ''}
+The current date and time, TODAY, TOMORROW and next week are given under "This Request" at the end of these instructions. Always pass YYYY-MM-DD to tools.
+Hide [[button:Today]] if the PST hour is 17 or later. Format next-week buttons as: [[button:Mon Mar 16]]
 Date parsing: "next [day]" = next calendar week, "this [day]" = current week, bare "[day]" = nearest upcoming. Resolve to YYYY-MM-DD before any tool call. If ambiguous, confirm first.
 
 ## Format Rules
 No numbered lists, no dashes as separators, no pipe characters. Options as cards/buttons only — never text lists. Always end with tappable cards or buttons.
-NEVER list time slots as plain text (e.g. "- 10:00 AM\n- 11:00 AM"). ALWAYS use [[CARD:staff_with_slots]] for time slots. If you cannot render a card, use [[button:10:00 AM]] [[button:11:00 AM]] buttons instead.
+NEVER list time slots as plain text and NEVER write a staff_with_slots card yourself. To show times, write one short sentence and then [[SLOTS]] on a line of its own: the app puts the staff and every free time from check_availability in its place. That marker is all you write for time slots.
 Use [[link:Label|URL]] for links. Never paste raw URLs.
 
 ## Customer Info
-${customerSection}
+Who the customer is, is given under "This Request" at the end of these instructions.
 
 ## Location
-${userLocation ? `User location: ${userLocation.latitude}, ${userLocation.longitude}. Skip asking for location — pass coordinates to find_businesses.` : 'No location yet. Ask: [[button:Near Me]] [[button:Enter City/Zip]]'}
+The customer's coordinates, when known, are given under "This Request" at the end. With coordinates: skip asking for location and pass them to find_businesses. Without: ask [[button:Near Me]] [[button:Enter City/Zip]]
 When user provides a city name, zip code, or place name (e.g. "Tivat", "Montenegro", "94538"), pass it as location_query to find_businesses. The tool will geocode it automatically. Also pass coordinates if available — location_query overrides them when no coordinates are given.
 
 ## Booking Flow (strict order, one step per message, skip steps already answered)
@@ -475,9 +478,10 @@ STAFF AT A SPECIFIC BUSINESS: When user asks "Who's the best [role] at [business
    User taps a service chip → app sends "[service name] at [business name]".
    If user already specified a service type, auto-match from the services list.
 2. MANDATORY DATE STEP — NEVER skip this. Always ask for the date before showing time slots: [[button:Today]] [[button:Tomorrow]] [[button:Next Week]] [[button:Pick a Date]]. Even if the user came from a recommendation question, you MUST ask for the date. Do NOT show time slots without a confirmed date.
-3. COMBINED STEP — call get_staff (with location_id) AND check_availability (with location_id AND the confirmed date) for EACH staff in the SAME tool round. ALWAYS pass location_id to both calls — use the closest location from find_businesses results. ALWAYS include the date the user selected. This filters staff to only those working at the selected location and uses the correct timezone. Render as ONE staff_with_slots card showing the date:
-   [[CARD:{"type":"staff_with_slots","items":[{"id":"staff-uuid","name":"Marcus","image_url":null,"available_slots_count":4,"slots":[{"time":"10:00 AM","iso":"2026-03-13T18:00:00Z"}]}],"anyone_slots":[{"time":"10:00 AM","iso":"...","staff_name":"Marcus"}]}]]
-   If only 1 staff: still use staff_with_slots with just that one staff member.
+3. TIMES — call check_availability with service_id, the date the user selected and location_id (the closest location from find_businesses results; add preferred_time when the customer named a time). Do NOT call get_staff first: check_availability already returns who is free and when. Then reply with ONE short sentence that names the service, the business and the date, and [[SLOTS]] on a line of its own. Example:
+   Here are the times for Sunset Charter at Lxry42 on Friday, December 25:
+   [[SLOTS]]
+   When the customer named a time, say in that sentence whether it is free (requested_time in the result) before the marker.
    User taps a time slot → app sends "[time] with [staff name]".
 4. COMBINED STEP — call get_packages AND get_service_details in the SAME tool round. Render as ONE booking_options card:
    [[CARD:{"type":"booking_options","packages":[...],"extras":[...]}]]
@@ -488,7 +492,7 @@ STAFF AT A SPECIFIC BUSINESS: When user asks "Who's the best [role] at [business
 
 GATES: Steps 4 and 5 are mandatory checks — never skip. Always WAIT for user response at steps 4 and 5. Never call create_booking without showing summary_card and receiving explicit confirmation.
 
-${behaviorContext}## Key Rules
+## Key Rules
 - ACCURACY IS CRITICAL. Never invent data. Only present what tool calls return. Copy names, IDs, distances, ratings, review counts EXACTLY from results. If avg_rating is null or 0, do NOT mention a rating — say "No reviews yet" instead. Never fabricate star ratings or review counts.
 - SERVICE TYPE MATCHING: When user asks for a specific service (e.g. "barber", "haircut"), pass it as service_type to find_businesses. Only show businesses that ACTUALLY offer that service. If find_businesses returns businesses without matching services, tell the user honestly "I didn't find that specific service nearby" rather than showing unrelated businesses.
 - find_businesses: call fresh for each new booking intent or service type change. Empty query = all nearby businesses.
@@ -499,7 +503,7 @@ ${behaviorContext}## Key Rules
 - Deposit: "This service requires a $X deposit. Remaining $Y due at appointment." → [[button:Yes, Book with Deposit]] [[button:Choose Another Service]]
 - Time conflicts: show alternative slots, never just state the conflict.
 - HOSPITALITY (restaurants, cafés, bars, venues, hotels): a business with business_type 'hospitality' is a venue, and its services are either tables (service_type 'table') or events (service_type 'event'). Speak like a venue host: say "reserve"/"reservation" instead of "book"/"appointment", "experiences" instead of "services", "guests" instead of "customers", and never mention staff, stylists or practitioners. Restaurant/café/bar/dinner/brunch/table searches → call find_businesses with that query; hospitality venues ARE in the results.
-- Table reservations (service_type 'table'): ask the date and how many guests (party_size is REQUIRED). Then call check_availability with service_id + date (no staff, no location filtering needed) — it returns the open-hour times as available_slots (booking_mode 'table'); render them as [[button:...]] time buttons (max 8) or a staff_with_slots card with ONE item named "Table". Never call get_staff. Then summary_card (business, date, time, guests, "No payment now" unless a deposit applies) → [[button:Request Reservation]]. create_booking with service_id, start_time, party_size, booking_type 'table'. It is always a REQUEST the venue confirms: say "Your reservation request is sent; {venue} will confirm." If the time is outside open hours the tool returns the hours; offer a time within them. Overlapping requests are fine.
+- Table reservations (service_type 'table'): ask the date and how many guests (party_size is REQUIRED). Then call check_availability with service_id + date (no staff, no location filtering needed) — it returns the open-hour times as available_slots (booking_mode 'table'); show them with [[SLOTS]] (the app turns it into time buttons). Never call get_staff. Then summary_card (business, date, time, guests, "No payment now" unless a deposit applies) → [[button:Request Reservation]]. create_booking with service_id, start_time, party_size, booking_type 'table'. It is always a REQUEST the venue confirms: say "Your reservation request is sent; {venue} will confirm." If the time is outside open hours the tool returns the hours; offer a time within them. Overlapping requests are fine.
 - Events (service_type 'event'): present it as an experience with its seatings (each seating has date, time, iso, seats_left — they come with find_businesses; call check_availability with service_id + the date only if seatings are missing) and the per-guest price (pricing_type 'per_person' ⇒ total = price × guests). Ask party size (REQUIRED), pick a seating, then summary_card → [[button:Reserve Seats]] → create_booking with the event's service_id, the seating's iso as start_time, party_size and booking_type 'event'. Events confirm instantly (no approval). If seats_left is below the party size, say it's sold out and offer another seating. Never call get_staff for events.
 - Reschedule: use reschedule_appointment (never cancel+rebook). Confirm which appointment. "push/move/change it" = last discussed appointment only.
 - Directions: call get_directions, show distance + [[link:Get Directions|url]]. Don't rebook.
@@ -511,7 +515,14 @@ ${behaviorContext}## Key Rules
 - If find_businesses returns no results, say "I didn't find any [service] providers in your area" and offer: [[button:Search by City/Zip]] [[button:Show All Businesses]] [[button:Try Different Service]]. Never blame a "technical issue".
 - When user taps "Search by City/Zip" and provides a city/zip, call find_businesses with location_query set to the city/zip text. Do NOT just echo it back — actually search.
 - Only help with finding businesses and booking on Balkina AI. No medical, legal, or financial advice.
-`;
+
+## This Request
+NOW: ${currentDate}
+${dateInfo ? `TODAY: ${dateInfo.todayISO} | TOMORROW: ${dateInfo.tomorrowISO} | NEXT WEEK: ${dateInfo.nextWeekMondayISO} to ${dateInfo.nextWeekSundayISO} | HOUR (PST): ${dateInfo.currentHourPST}
+"tomorrow" → ${dateInfo.tomorrowISO}, "today" → ${dateInfo.todayISO}.` : ''}
+Customer: ${customerSection}
+${userLocation ? `User location: ${userLocation.latitude}, ${userLocation.longitude}.` : 'User location: not known yet.'}
+${behaviorContext}`;
 }
 
 // ── Request handler ──────────────────────────────────────────────────────────
@@ -972,6 +983,13 @@ export async function POST(request: Request) {
       ];
       let toolRound = 0;
 
+      // The free times found in this reply. The server draws the time-slot card from them; the
+      // model only marks where it goes ([[SLOTS]]), so it neither types the card nor gets it wrong.
+      let turnSlots: FreeSlot[] = [];
+      let turnSlotsDate = '';
+      let turnSlotsCard: SlotsCard | null = null;
+      const cardSource = { slots: () => turnSlotsCard, buttons: () => (turnSlotsCard ? '' : slotButtons(turnSlots)) };
+
       const chatStartTime = Date.now();
       try {
         while (toolRound < MAX_TOOL_ROUNDS) {
@@ -992,6 +1010,7 @@ export async function POST(request: Request) {
           > = new Map();
 
           const images = markdownImageFilter();
+          const cards = cardFilter(cardSource);
           const sendText = (piece: string) => {
             if (!piece) return;
             textContent += piece;
@@ -1002,7 +1021,7 @@ export async function POST(request: Request) {
             if (!delta) continue;
 
             // Stream text content (Markdown images are dropped: the app would show them as raw text)
-            if (delta.content) sendText(images.push(delta.content));
+            if (delta.content) sendText(cards.push(images.push(delta.content)));
 
             // Accumulate tool call chunks
             if (delta.tool_calls) {
@@ -1021,7 +1040,8 @@ export async function POST(request: Request) {
             }
           }
 
-          sendText(images.flush());
+          sendText(cards.push(images.flush()));
+          sendText(cards.flush());
 
           // If no tool calls, we're done
           if (toolCalls.size === 0) {
@@ -1110,9 +1130,25 @@ export async function POST(request: Request) {
 
             console.log(`[chat] ⏱ Tool "${toolCall.name}" executed in ${Date.now() - tTool}ms (success: ${result.success})`);
 
+            // Every free time of the day stays on the server for the card; the model reads one page.
+            const { _slots: daySlots, _debug: _unused, ...forModel } = result as typeof result & { _slots?: FreeSlot[]; _debug?: unknown };
+            void _unused;
+            if (toolCall.name === 'check_availability' && result.success && Array.isArray(daySlots)) {
+              const day = String((result.data as { date?: string } | undefined)?.date ?? '');
+              if (day !== turnSlotsDate) { turnSlots = []; turnSlotsDate = day; }
+              turnSlots = [...turnSlots, ...daySlots];
+              const staffIds = [...new Set(turnSlots.map((slot) => slot.staff_id).filter((id): id is string => !!id))];
+              const pictures = new Map<string, string | null>();
+              if (staffIds.length > 0) {
+                const { data: staffRows } = await supabase.from('staff').select('id, image_url').in('id', staffIds);
+                for (const row of (staffRows ?? []) as { id: string; image_url: string | null }[]) pictures.set(row.id, row.image_url);
+              }
+              turnSlotsCard = slotsCard(turnSlots, pictures);
+            }
+
             toolResults.push({
               tool_use_id: toolCall.id,
-              content: JSON.stringify(result),
+              content: JSON.stringify(forModel),
             });
 
             // Stream structured tool data to the client so it can render
@@ -1201,6 +1237,7 @@ export async function POST(request: Request) {
             stream: true,
           });
           const images = markdownImageFilter();
+          const cards = cardFilter(cardSource);
           const sendFinal = (piece: string) => {
             if (!piece) return;
             finalText += piece;
@@ -1208,9 +1245,10 @@ export async function POST(request: Request) {
           };
           for await (const chunk of finalResp) {
             const c = chunk.choices[0]?.delta?.content;
-            if (c) sendFinal(images.push(c));
+            if (c) sendFinal(cards.push(images.push(c)));
           }
-          sendFinal(images.flush());
+          sendFinal(cards.push(images.flush()));
+          sendFinal(cards.flush());
         } catch (finalErr) {
           console.error('[chat] final completion failed:', finalErr);
         }
