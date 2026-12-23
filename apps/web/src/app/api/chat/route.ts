@@ -10,7 +10,7 @@
  */
 import OpenAI from 'openai';
 import { placeMembers, placeNamedIn, visiblePlaces } from '@/lib/places';
-import { markdownImageFilter } from '@/lib/chat-text';
+import { markdownImageFilter, proposesBooking } from '@/lib/chat-text';
 import { getLabels, normalizeBusinessType, memberTypeLabel } from '@balkina/shared';
 import { createAdminClient } from '@/lib/supabase/server';
 import { executeTool } from './tool-handlers';
@@ -1032,6 +1032,13 @@ export async function POST(request: Request) {
               content: textContent,
             } as never);
 
+            // The reply asks for one action (confirm this booking, pick one of these times): tell
+            // the app to drop the business list an earlier search left behind, which it would
+            // otherwise draw under the reply as if the customer were still searching.
+            if (proposesBooking(textContent)) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'tool_data', tool: 'none', data: {} })}\n\n`));
+            }
+
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify({ type: 'done' })}\n\n`),
             );
@@ -1216,6 +1223,9 @@ export async function POST(request: Request) {
           role: 'assistant',
           content: finalText,
         } as never);
+        if (proposesBooking(finalText)) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'tool_data', tool: 'none', data: {} })}\n\n`));
+        }
         controller.enqueue(
           encoder.encode(`data: ${JSON.stringify({ type: 'done' })}\n\n`),
         );

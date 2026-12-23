@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Image, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import Skeleton from './Skeleton';
 
 /** A published place near the user, from GET /api/places. */
 export interface NearbyPlace {
@@ -18,6 +19,8 @@ export interface NearbyPlace {
 
 interface Props {
   places: NearbyPlace[];
+  /** The list is still on its way: hold its space with a placeholder card so the screen does not jump. */
+  loading?: boolean;
   onSelect: (place: NearbyPlace) => void;
 }
 
@@ -50,9 +53,28 @@ const offerText = (p: NearbyPlace): string => (p.categories ?? []).slice(0, 3).m
  * first and says "You're here"; the others give their distance. One place fills the row. Renders
  * nothing when no place is published nearby.
  */
-export default function PlaceStrip({ places, onSelect }: Props) {
+export default function PlaceStrip({ places, loading, onSelect }: Props) {
   const [width, setWidth] = useState(0);
   const ordered = useMemo(() => [...places].sort((a, b) => Number(b.inside) - Number(a.inside)), [places]);
+  if (ordered.length === 0 && loading) {
+    // Same measures as a real card, with the next one showing at the edge.
+    return (
+      <View style={styles.wrap} onLayout={(e) => setWidth(Math.round(e.nativeEvent.layout.width))} accessibilityLabel="Loading places">
+        <View style={[styles.scroller, styles.row, styles.placeholderRow]}>
+          {[0, 1].map((i) => (
+            <View key={i} style={[styles.card, { width: Math.round(width * CARD_SHARE) }]}>
+              <Skeleton style={[styles.image, styles.placeholderImage]} />
+              <View style={styles.body}>
+                <Skeleton style={{ width: '46%', height: 16, marginTop: 3, marginBottom: 3 }} />
+                <Skeleton style={{ width: '70%', height: 9, marginTop: 8 }} />
+                <Skeleton style={{ width: '34%', height: 10, marginTop: 14, marginBottom: 2 }} />
+              </View>
+            </View>
+          ))}
+        </View>
+      </View>
+    );
+  }
   if (ordered.length === 0) return null;
 
   const single = ordered.length === 1;
@@ -128,4 +150,6 @@ const styles = StyleSheet.create({
   hereText: { fontSize: 11.5, fontWeight: '600', color: HERE_GREEN },
   awayText: { fontSize: 11.5, fontWeight: '600', color: MUTED },
   count: { fontSize: 11.5, fontWeight: '600', color: MUTED },
+  placeholderRow: { flexDirection: 'row', overflow: 'hidden' },
+  placeholderImage: { borderRadius: 0, borderTopLeftRadius: 17, borderTopRightRadius: 17 },
 });

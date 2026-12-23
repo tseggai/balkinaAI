@@ -48,3 +48,14 @@ export function markdownImageFilter(): TextFilter {
     },
   };
 }
+
+/**
+ * True when a reply puts one specific booking, or the times for one, in front of the customer: a
+ * summary, a confirmation, time slots, or a confirm / reserve / request button. Such a reply wants
+ * one action, so the app must not add the list of businesses the search behind it returned.
+ */
+export function proposesBooking(text: string): boolean {
+  return /"type"\s*:\s*"(summary_card|confirmed_card|staff_with_slots)"/.test(text)
+    || /\[\[button:\s*(confirm|reserve|request|yes,? book|potvrd|rezervi)/i.test(text)
+    || /\[\[button:\s*\d{1,2}[:.]\d{2}/.test(text);
+}
